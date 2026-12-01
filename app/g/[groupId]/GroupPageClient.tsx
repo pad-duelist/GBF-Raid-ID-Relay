@@ -13,7 +13,7 @@ type RaidRow = {
   id: string;
   group_id: string;
   group_name?: string | null; // あっても使わない（互換のため）
-  raid_id: string;
+  raid_id: string | null; // サポーター画面到達時の早期送信ではまだ無い
   boss_name: string | null;
   battle_name: string | null;
   hp_value: number | null;
@@ -28,7 +28,15 @@ type RaidRow = {
   raid_internal_id?: string | null;
   quest_id?: string | null;
   supporter_suffix?: string | null; // 例: "1/5/0/7"
+  pending?: boolean; // サポーター画面到達時点の早期送信（参戦後に正式な行へ置き換わる）
 };
+
+// 同じレイドを表すキー（早期送信と参戦時の送信を同一視する）
+const raidKey = (r: RaidRow): string =>
+  r.raid_internal_id ? `in:${r.raid_internal_id}` : `id:${r.id}`;
+
+// 早期送信の行を残す時間（参戦されないまま放置されたもの）
+const PENDING_TTL_MS = 10 * 60 * 1000;
 
 const looksLikeUrl = (s: string | null | undefined): boolean =>
   !!s && /^https?:\/\//.test(s);
@@ -235,6 +243,26 @@ function GroupPageInner({
   const supporterSuffixCacheRef = useRef<Record<string, string>>({});
 
   const battleMap = useBattleNameMap();
+
+  // クエストID → 末尾 のサーバー記録（URL補完用）
+  const questSuffixMapRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/quests", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (cancelled || !j?.quests) return;
+        const m: Record<string, string> = {};
+        for (const [qid, v] of Object.entries(j.quests as Record<string, any>)) {
+          if (v?.supporter_suffix) m[qid] = String(v.supporter_suffix);
+        }
+        questSuffixMapRef.current = m;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const { map: battleMappingMap } = useBattleMapping();
 
   const battleMappingMapRef = useRef<Record<string, any>>({});
@@ -445,7 +473,20 @@ function GroupPageInner({
 
       const sliced = sorted.slice(0, 50);
 
-      setRaids(sliced);
+      const fetchedKeys = new Set(sliced.map(raidKey));
+      setRaids((prev) => {
+        const now = Date.now();
+        const keepPending = prev.filter(
+          (r) =>
+            r.pending &&
+            !fetchedKeys.has(raidKey(r)) &&
+            now - Date.parse(r.created_at) < PENDING_TTL_MS
+        );
+        if (keepPending.length === 0) return sliced;
+        return [...keepPending, ...sliced]
+          .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+          .slice(0, 50);
+      });
       return sliced;
     } catch (e) {
       console.error("fetchRaids error", e);
@@ -505,6 +546,7 @@ function GroupPageInner({
       raid.supporter_suffix ||
       suffixByQuestFromRaids[questId] ||
       supporterSuffixCacheRef.current[questId] ||
+      questSuffixMapRef.current[questId] ||
       mapping?.supporterSuffix ||
       ""
     )
@@ -532,12 +574,18 @@ function GroupPageInner({
     } catch {}
 
     addToCopied(raid.id);
-    setCopyMessage(`ID ${raid.raid_id} のサポーター選択画面を開きました`);
+    setCopyMessage(`${raid.raid_id ? `ID ${raid.raid_id}` : getDisplayName(raid)} のサポーター選択画面を開きました`);
     setTimeout(() => setCopyMessage(null), 1500);
   }
 
-  async function copyId(text: string, internalId?: string, notePrefix = "") {
+  async function copyId(text: string | null, internalId?: string, notePrefix = "") {
     markUserGesture();
+    if (!text) {
+      // 早期送信（サポーター画面到達時点）の行はまだバトルIDが無い
+      setCopyMessage("まだIDが届いていません（送信者の参戦待ち）。サポーター遷移モードなら開けます");
+      setTimeout(() => setCopyMessage(null), 2500);
+      return;
+    }
     try {
       const ok = await writeClipboard(text);
       if (!ok) return;
@@ -685,11 +733,29 @@ function GroupPageInner({
       const mine = currentUserIdRef.current?.trim();
       if (mine && incoming.sender_user_id && incoming.sender_user_id === mine) return;
 
-      setRaids((prev) => {
-        if (prev.some((r) => r.id === incoming.id)) return prev;
+      setRaids((prevAll) => {
+        if (prevAll.some((r) => r.id === incoming.id)) return prevAll;
+
+        // 参戦されないまま時間が経った早期送信の行は消す
+        const now = Date.now();
+        const prev = prevAll.filter(
+          (r) => !r.pending || now - Date.parse(r.created_at) < PENDING_TTL_MS
+        );
+
+        const key = raidKey(incoming);
+        const sameRaid = prev.filter((r) => raidKey(r) === key);
+
+        // 早期送信：同じレイドが既に一覧にあれば無視
+        if (incoming.pending && sameRaid.length > 0) return prev;
+
+        // 正式な行：同じレイドの早期送信の行を置き換える
+        const base =
+          !incoming.pending && sameRaid.some((r) => r.pending)
+            ? prev.filter((r) => !(r.pending && raidKey(r) === key))
+            : prev;
 
         const enriched = enrichSeries(incoming);
-        const next = [enriched, ...prev];
+        const next = [enriched, ...base];
 
         next.sort((a, b) => {
           const ta = Date.parse(a.created_at);
@@ -758,8 +824,17 @@ function GroupPageInner({
         .on("broadcast", { event: "raid" }, (payload: any) => {
           const row = (payload as any)?.payload as RaidRow | undefined;
           if (!row?.id) return;
-          if (!row.raid_id) return;
+          if (!row.raid_id && !row.pending) return;
           upsertIncomingRaid(row);
+        })
+        .on("broadcast", { event: "retract" }, (payload: any) => {
+          // 参戦時に抑制・ブロックされた早期送信を取り消す
+          const internalId = (payload as any)?.payload?.raid_internal_id as string | undefined;
+          if (!internalId) return;
+          setRaids((prev) => {
+            const next = prev.filter((r) => !(r.pending && r.raid_internal_id === internalId));
+            return next.length === prev.length ? prev : next;
+          });
         })
     );
 
@@ -886,7 +961,7 @@ function GroupPageInner({
       if (document.visibilityState !== "visible") return;
       if (!document.hasFocus()) return;
 
-      const immediateList = filteredRaidsRef.current;
+      const immediateList = filteredRaidsRef.current.filter((r) => !!r.raid_id);
       if (immediateList && immediateList.length > 0) {
         const latestNow = pickLatestByCreatedAt(immediateList);
         if (latestNow) {
@@ -913,7 +988,7 @@ function GroupPageInner({
             const raidSeries = (r.series ?? "").toString().trim();
             const matchSeries = sf ? raidSeries === sf : true;
             const matchMember = matchesMemberMax(r, mf);
-            return matchBoss && matchSeries && matchMember;
+            return !!r.raid_id && matchBoss && matchSeries && matchMember;
           });
           if (!list || list.length === 0) return;
 
@@ -949,7 +1024,7 @@ function GroupPageInner({
   useEffect(() => {
     if (!raids) return;
 
-    const currentIdsSet = new Set(raids.map((r) => r.id));
+    const currentIdsSet = new Set(raids.map(raidKey));
     const prev = prevAllIdsRef.current;
 
     if (prev.size === 0) {
@@ -957,7 +1032,7 @@ function GroupPageInner({
       return;
     }
 
-    const newIds = raids.filter((r) => !prev.has(r.id));
+    const newIds = raids.filter((r) => !prev.has(raidKey(r)));
     prevAllIdsRef.current = currentIdsSet;
 
     if (newIds.length === 0) return;
@@ -1007,16 +1082,19 @@ function GroupPageInner({
       return;
     }
 
-    const newlyAdded = filteredRaids.filter((raid) => !seenFilteredRaidIdsRef.current.has(raid.id));
+    const newlyAdded = filteredRaids.filter(
+      (raid) => !seenFilteredRaidIdsRef.current.has(raid.id) && !!raid.raid_id
+    );
 
     if (newlyAdded.length > 0) {
       const target = newlyAdded[0];
+      const targetRaidId = target.raid_id as string;
 
       (async () => {
         const okToTry = await canAttemptAutoClipboard();
         if (!okToTry) return;
 
-        const ok = await writeClipboard(target.raid_id);
+        const ok = await writeClipboard(targetRaidId);
         if (!ok) return;
 
         setLastAutoCopiedRaidId(target.id);
@@ -1349,9 +1427,18 @@ function GroupPageInner({
                     )}
                     <div className="flex flex-col">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-base underline decoration-dotted">
-                          {raid.raid_id}
-                        </span>
+                        {raid.raid_id ? (
+                          <span className="font-mono text-base underline decoration-dotted">
+                            {raid.raid_id}
+                          </span>
+                        ) : (
+                          <span
+                            className="text-xs px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 whitespace-nowrap"
+                            title="送信者がサポーター選択画面に入った時点の速報です。参戦するとIDとHPが表示されます"
+                          >
+                            ID待ち
+                          </span>
+                        )}
                         <span className="text-xs text-slate-400">{timeAgo}</span>
                         {supporterMode &&
                           (canOpenSupporter ? (

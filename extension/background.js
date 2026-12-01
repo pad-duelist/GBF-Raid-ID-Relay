@@ -150,6 +150,7 @@ async function postRaidToApi(payload) {
       raidInternalId: payload.raidInternalId || null,
       questId: payload.questId || null,
       supporterSuffix: payload.supporterSuffix || null,
+      earlySent: !!payload.earlySent,
       bossName: payload.bossName || null,
       battleName: payload.battleName || null,
       hpPercent: typeof payload.hpPercent === "number" ? payload.hpPercent : null,
@@ -363,6 +364,42 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse && sendResponse({ ok: false, error: String(e) });
       });
     return true; // async
+  }
+
+  // サポーター選択画面に入った時点の早期送信
+  if (msg && msg.type === "GBF_SEND_EARLY") {
+    const p = msg.payload || {};
+    getSyncConfigCached().then((cfg) => {
+      const senderUserId = (cfg.userId || "").trim();
+      if (!senderUserId || !p.raidInternalId || !p.questId) return;
+
+      const apiBaseUrl = cfg.apiBaseUrl || "https://gbf-raid-id-relay.vercel.app";
+      let groupList = normalizeGroupIds(cfg.groupIds);
+      if (groupList.length === 0) groupList = normalizeGroupIds(cfg.groupId);
+      if (groupList.length === 0) groupList = ["friends1"];
+
+      const body = {
+        stage: "supporter",
+        raidInternalId: String(p.raidInternalId),
+        questId: String(p.questId),
+        supporterSuffix: p.supporterSuffix || null,
+        hpPercent: typeof p.hpPercent === "number" ? p.hpPercent : null,
+        memberCurrent: typeof p.memberCurrent === "number" ? p.memberCurrent : null,
+        memberMax: typeof p.memberMax === "number" ? p.memberMax : null,
+        raidName: p.raidName || null,
+        userName: cfg.userName || "extension-user",
+        senderUserId,
+      };
+
+      for (const groupId of groupList) {
+        fetch(`${apiBaseUrl}/api/raids`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ groupId, ...body }),
+        }).catch(() => {});
+      }
+    });
+    return;
   }
 
   // プレウォーム

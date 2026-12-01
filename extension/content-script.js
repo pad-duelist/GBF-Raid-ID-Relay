@@ -76,15 +76,72 @@ function trackSupporterHash() {
 
 function resolveSupporterInfo(info) {
   const hashMatch = (location.hash || "").match(/^#raid_multi\/(\d+)/);
-  const raidInternalId = info.raidInternalId || (hashMatch ? hashMatch[1] : null);
+  const raidInternalId = (hashMatch ? hashMatch[1] : null) || info.raidInternalId || null;
   let questId = info.questId || null;
   let supporterSuffix = null;
   if (lastSupporter && raidInternalId && lastSupporter.raidInternalId === raidInternalId) {
-    questId = questId || lastSupporter.questId;
-    if (questId === lastSupporter.questId) supporterSuffix = lastSupporter.suffix;
+    questId = lastSupporter.questId || questId;
+    supporterSuffix = lastSupporter.suffix;
   }
   if (!supporterSuffix && questId) supporterSuffix = suffixByQuest[questId] || null;
   return { raidInternalId, questId, supporterSuffix };
+}
+
+// --- サポーター選択画面に入った時点で流す（早期送信） ---
+// この時点ではバトルID・HP・参戦者数は無い。ボス名はサーバー側でクエストIDから判別する。
+// DBには保存されず、参戦（start.json）時の送信で正式な行に置き換わる。
+const earlySentIds = new Set(); // 内部ID
+let earlyFallbackTimer = null;
+
+function sendEarly(detail) {
+  const raidInternalId = detail?.raidInternalId;
+  if (!raidInternalId || earlySentIds.has(raidInternalId)) return;
+
+  // 同じ内部IDのURL情報（クエストID・末尾）で補う
+  const fromHash =
+    lastSupporter && lastSupporter.raidInternalId === raidInternalId ? lastSupporter : null;
+  const questId = fromHash?.questId || detail.questId || null;
+  if (!questId) return;
+
+  earlySentIds.add(raidInternalId);
+  if (earlyFallbackTimer) { clearTimeout(earlyFallbackTimer); earlyFallbackTimer = null; }
+
+  // API は CORS 非対応の時期があるため background 経由で送る
+  try {
+    chrome.runtime.sendMessage({
+      type: "GBF_SEND_EARLY",
+      payload: {
+        stage: "supporter",
+        raidInternalId,
+        questId,
+        supporterSuffix: fromHash?.suffix || suffixByQuest[questId] || null,
+        hpPercent: detail.hpPercent ?? null,
+        memberCurrent: detail.memberCurrent ?? null,
+        memberMax: detail.memberMax ?? null,
+        raidName: detail.raidName ?? null,
+      },
+    });
+  } catch (_) {}
+}
+
+// 画面のレスポンス（HP・人数入り）が届いたら即送信
+window.addEventListener("message", (ev) => {
+  const data = ev?.data;
+  if (!data || data.__GBF_SUPPORTER_EVENT__ !== true) return;
+  sendEarly(data.payload);
+});
+
+// レスポンスを拾えなかったときの保険：URLだけで送る
+function sendEarlyOnSupporter() {
+  const m = (location.hash || "").match(SUPPORTER_RE);
+  if (!m) return;
+  const [, raidInternalId, questId] = m;
+  if (earlySentIds.has(raidInternalId)) return;
+  if (earlyFallbackTimer) clearTimeout(earlyFallbackTimer);
+  earlyFallbackTimer = setTimeout(() => {
+    earlyFallbackTimer = null;
+    sendEarly({ raidInternalId, questId });
+  }, 1500);
 }
 
 // --- dedup ---
@@ -120,6 +177,8 @@ window.addEventListener("message", (ev) => {
     raidInternalId: supporterInfo.raidInternalId,
     questId: supporterInfo.questId,
     supporterSuffix: supporterInfo.supporterSuffix,
+    // 早期送信済みなら、サーバーで抑制・ブロックされたときに打ち消してもらう
+    earlySent: !!(supporterInfo.raidInternalId && earlySentIds.has(supporterInfo.raidInternalId)),
     bossName: info.bossName || null,
     battleName: null,
     hpPercent: info.hpPercent ?? null,
@@ -145,7 +204,12 @@ window.addEventListener("message", (ev) => {
     } else {
       // 直接fetch失敗 → background経由でリトライ
       console.warn("[GBF Raid][cs] direct fetch failed, retrying via background");
-      try { chrome.runtime.sendMessage({ type: "GBF_SEND_RAID", payload: { ...info, ...supporterInfo } }); } catch (_) {}
+      try {
+        chrome.runtime.sendMessage({
+          type: "GBF_SEND_RAID",
+          payload: { ...info, ...supporterInfo, earlySent: baseBody.earlySent },
+        });
+      } catch (_) {}
     }
   });
 });
@@ -182,10 +246,13 @@ function burstPollOnRaidMulti() {
 
 window.addEventListener("hashchange", () => {
   trackSupporterHash();
+  sendEarlyOnSupporter();
   preWarmApi();
   burstPollOnRaidMulti();
 });
 trackSupporterHash();
+// 初回ロード時は設定の読み込みを待ってから
+setTimeout(sendEarlyOnSupporter, 300);
 preWarmApi();
 burstPollOnRaidMulti();
 

@@ -30,7 +30,7 @@ function realtimeChannelNameForGroup(groupUuid: string): string {
   return `raids:${groupUuid}:${sig}`;
 }
 
-async function broadcastRaid(channelName: string, payload: any) {
+async function broadcastRaid(channelName: string, payload: any, event: string = "raid") {
   try {
     const ch = sb.channel(channelName);
 
@@ -46,7 +46,7 @@ async function broadcastRaid(channelName: string, payload: any) {
 
     await ch.send({
       type: "broadcast",
-      event: "raid",
+      event,
       payload,
     });
 
@@ -544,6 +544,159 @@ function supporterSuffixOrNull(v: any): string | null {
   return /^\d{1,6}(\/\d{1,6}){0,7}$/.test(s) ? s : null;
 }
 
+// ===== クエスト別の記録（quest_supporter_map） =====
+// supabase/add_quest_supporter_map.sql で作るテーブル。無くても既存機能は動く。
+type QuestInfo = { supporter_suffix: string | null; boss_name: string | null };
+
+async function getQuestInfo(questId: string): Promise<QuestInfo | null> {
+  try {
+    const { data, error } = await sb
+      .from("quest_supporter_map")
+      .select("supporter_suffix,boss_name")
+      .eq("quest_id", questId)
+      .maybeSingle();
+    if (error || !data) return null;
+    return {
+      supporter_suffix: (data as any).supporter_suffix ?? null,
+      boss_name: (data as any).boss_name ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// 参戦時の送信から「クエストID → 末尾・ボス名」を学習する（null では上書きしない）
+async function learnQuestInfo(
+  questId: string | null,
+  suffix: string | null,
+  bossName: string | null
+): Promise<void> {
+  if (!questId || (!suffix && !bossName)) return;
+  try {
+    const row: Record<string, any> = { quest_id: questId, updated_at: new Date().toISOString() };
+    if (suffix) row.supporter_suffix = suffix;
+    if (bossName) row.boss_name = bossName;
+    const { error } = await sb.from("quest_supporter_map").upsert(row, { onConflict: "quest_id" });
+    if (error) console.warn("[quest map] upsert failed:", error.message);
+  } catch (e) {
+    console.warn("[quest map] upsert error:", e);
+  }
+}
+
+// 早期送信を打ち消す（参戦時に抑制・ブロックされた場合）
+async function retractEarly(groupUuid: string, raidInternalId: string | null) {
+  if (!raidInternalId) return;
+  await broadcastRaid(
+    realtimeChannelNameForGroup(groupUuid),
+    { raid_internal_id: raidInternalId },
+    "retract"
+  );
+}
+
+// 参戦人数による抑制（POST本体と同じルール）
+async function isSuppressedByMemberRule(
+  bossName: string | null,
+  curNum: number | null,
+  maxNum: number | null
+): Promise<boolean> {
+  if (curNum === null || maxNum === null) return false;
+  const battleSeriesMap = await fetchBattleSeriesMapCached(false);
+  const seriesMaxMap = await fetchSeriesMemberMaxCached(false);
+  const bossKey = bossName ? normalizeKey(String(bossName)) : "";
+  const series = (bossKey && battleSeriesMap[bossKey]) || "";
+  const overrideMax = series ? seriesMaxMap[series] : undefined;
+  if (overrideMax && Number.isFinite(overrideMax)) {
+    const omax = Math.trunc(Number(overrideMax));
+    return !(curNum >= 1 && curNum <= omax) || (omax === 6 && curNum === 6);
+  }
+  return shouldSuppressByMembers(curNum, maxNum);
+}
+
+// ===== サポーター選択画面に入った時点の送信（DBには保存せず、配信のみ） =====
+async function handleEarlyPost(opts: {
+  body: any;
+  matchedGroupId: string;
+  userName: any;
+  senderUserId: string;
+}) {
+  const { body, matchedGroupId, userName, senderUserId } = opts;
+
+  const raidInternalId = digitsOrNull(body.raidInternalId ?? body.raid_internal_id);
+  const questId = digitsOrNull(body.questId ?? body.quest_id);
+  if (!raidInternalId || !questId) {
+    return NextResponse.json({ error: "raidInternalId and questId are required" }, { status: 400 });
+  }
+
+  const quest = await getQuestInfo(questId);
+  const bossName = quest?.boss_name ? String(quest.boss_name) : null;
+
+  // 一度も参戦記録が無いクエストはボス名が分からないので流さない（参戦時に学習される）
+  if (!bossName) {
+    return NextResponse.json({ ok: true, skipped: "unknown_quest" }, { status: 200 });
+  }
+
+  if (await isBossBlocked(bossName)) {
+    return NextResponse.json({ ok: true, blocked: true }, { status: 200 });
+  }
+
+  // サポーター選択画面のHPゲージ・参戦人数（取れなかったら null）
+  const hpRaw = body.hpPercent == null ? null : Number(body.hpPercent);
+  const hpPercent = hpRaw != null && Number.isFinite(hpRaw) && hpRaw >= 0 && hpRaw <= 100 ? hpRaw : null;
+  const memberCurrent = toIntOrNull(body.memberCurrent ?? body.member_current);
+  const memberMax = toIntOrNull(body.memberMax ?? body.member_max);
+
+  if (await isSuppressedByMemberRule(bossName, memberCurrent, memberMax)) {
+    return NextResponse.json({ ok: true, suppressed: true }, { status: 200 });
+  }
+
+  const sentSuffix = supporterSuffixOrNull(body.supporterSuffix ?? body.supporter_suffix);
+  const suffix = sentSuffix ?? supporterSuffixOrNull(quest?.supporter_suffix);
+
+  // 末尾が新しいときだけ学習（ボス名は既にある）
+  if (sentSuffix && sentSuffix !== quest?.supporter_suffix) {
+    await learnQuestInfo(questId, sentSuffix, null);
+  }
+
+  // 既に参戦済みとして流れているレイドなら流さない（サポーター遷移で来た人の再送防止）
+  if (supporterColsEnabled()) {
+    try {
+      const since = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      const { data } = await sb
+        .from("raids")
+        .select("id")
+        .eq("group_id", matchedGroupId)
+        .eq("raid_internal_id", raidInternalId)
+        .gte("created_at", since)
+        .limit(1);
+      if (data && data.length > 0) {
+        return NextResponse.json({ ok: true, skipped: "already_posted" }, { status: 200 });
+      }
+    } catch {}
+  }
+
+  const payload = {
+    id: `pre:${matchedGroupId}:${raidInternalId}`,
+    pending: true,
+    group_id: matchedGroupId,
+    raid_id: null,
+    boss_name: bossName,
+    battle_name: null,
+    hp_value: null,
+    hp_percent: hpPercent,
+    member_current: memberCurrent,
+    member_max: memberMax,
+    user_name: userName ?? null,
+    created_at: toJstIsoString(new Date().toISOString()),
+    sender_user_id: senderUserId,
+    raid_internal_id: raidInternalId,
+    quest_id: questId,
+    supporter_suffix: suffix,
+  };
+
+  await broadcastRaid(realtimeChannelNameForGroup(matchedGroupId), payload);
+  return NextResponse.json({ ok: true, early: true }, { status: 200 });
+}
+
 // ===== GET =====
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -689,8 +842,28 @@ const rows = filtered.map((r: any) => ({
   }
 }
 
+// ===== CORS =====
+// 拡張機能の content script はゲーム画面のオリジンから送るため、許可しないと必ず失敗して
+// background 経由の再送になっていた。
+const CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Max-Age": "86400",
+};
+
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+}
+
 // ===== POST =====
 export async function POST(req: NextRequest) {
+  const res = await handlePost(req);
+  for (const [k, v] of Object.entries(CORS_HEADERS)) res.headers.set(k, v);
+  return res;
+}
+
+async function handlePost(req: NextRequest): Promise<NextResponse> {
   try {
     const contentType = req.headers.get("content-type") || "";
 
@@ -723,7 +896,9 @@ export async function POST(req: NextRequest) {
     // group_name は「送られてくる値をそのまま使う」方針（無ければフォールバック）
     const groupNameRaw = body.groupName ?? body.group_name ?? null;
 
-    if (!groupIdParam || !raidId) {
+    const isEarly = body.stage === "supporter";
+
+    if (!groupIdParam || (!raidId && !isEarly)) {
       return NextResponse.json({ error: "groupId and raidId are required" }, { status: 400 });
     }
     if (!senderUserId) {
@@ -744,6 +919,15 @@ export async function POST(req: NextRequest) {
 
     const matchedGroupId = mem.matchedGroupId;
 
+    if (isEarly) {
+      return await handleEarlyPost({ body, matchedGroupId, userName, senderUserId });
+    }
+
+    // 早期送信済みなら、抑制・ブロック時に打ち消し配信する
+    const earlyInternalId = body.earlySent
+      ? digitsOrNull(body.raidInternalId ?? body.raid_internal_id)
+      : null;
+
     // ★group_name の保存値（固定仕様に合わせ、サーバー側で勝手に変えない）
     const groupNameForRow =
       (groupNameRaw && String(groupNameRaw).trim().length > 0
@@ -758,6 +942,7 @@ export async function POST(req: NextRequest) {
     const bossBlocked = await isBossBlocked(bossName);
     const battleBlocked = await isBossBlocked(battleName);
     if (bossBlocked || battleBlocked) {
+      await retractEarly(matchedGroupId, earlyInternalId);
       return NextResponse.json({ ok: true, blocked: true }, { status: 200 });
     }
 
@@ -780,10 +965,12 @@ export async function POST(req: NextRequest) {
       if (overrideMax && Number.isFinite(overrideMax)) {
         const omax = Math.trunc(Number(overrideMax));
         if (!(curNum >= 1 && curNum <= omax) || (omax === 6 && curNum === 6)) {
+          await retractEarly(matchedGroupId, earlyInternalId);
           return NextResponse.json({ ok: true, suppressed: true }, { status: 200 });
         }
       } else {
         if (shouldSuppressByMembers(curNum, maxNum)) {
+          await retractEarly(matchedGroupId, earlyInternalId);
           return NextResponse.json({ ok: true, suppressed: true }, { status: 200 });
         }
       }
@@ -810,6 +997,7 @@ if (
   !Number.isNaN(hpValueNum) &&
   hpValueNum <= ultBahaThreshold
 ) {
+  await retractEarly(matchedGroupId, earlyInternalId);
   return NextResponse.json({ ok: true, suppressed: true }, { status: 200 });
 }
 
@@ -839,6 +1027,18 @@ if (
       supporter_suffix: supporterSuffixOrNull(body.supporterSuffix ?? body.supporter_suffix),
     };
 
+    // クエストID → 末尾・ボス名 を学習し、末尾が無ければ記録から補う
+    // 学習は配信を遅らせないよう並行で走らせ、レスポンス前に待つ
+    const learnPromise = learnQuestInfo(
+      supporterRow.quest_id,
+      supporterRow.supporter_suffix,
+      bossName ?? null
+    );
+    if (supporterRow.quest_id && !supporterRow.supporter_suffix) {
+      const q = await getQuestInfo(supporterRow.quest_id);
+      supporterRow.supporter_suffix = supporterSuffixOrNull(q?.supporter_suffix);
+    }
+
     const insertRaid = (withSupporter: boolean) =>
       sb
         .from("raids")
@@ -867,6 +1067,7 @@ if (
 
     const channelName = realtimeChannelNameForGroup(matchedGroupId);
     await broadcastRaid(channelName, payload);
+    await learnPromise;
 
     return NextResponse.json({ ok: true }, { status: 200 });
   } catch (e) {

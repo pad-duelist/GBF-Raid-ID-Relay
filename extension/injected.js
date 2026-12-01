@@ -44,6 +44,41 @@
     window.postMessage({ __GBF_START_EVENT__: true, tStart: performance.now(), payload }, "*");
   }
 
+  // --- サポーター選択画面（/quest/content/supporter_raid/{内部ID}/...） ---
+  // バトルIDは含まれないが、クエストID・HPゲージ・参戦人数が取れる
+  function isSupporterContentUrl(url) {
+    return !!url && String(url).includes("/quest/content/supporter_raid/");
+  }
+
+  function extractSupporter(url, obj) {
+    const m = String(url).match(/\/quest\/content\/supporter_raid\/(\d+)/);
+    if (!m || !obj || typeof obj.data !== "string") return null;
+    let html = "";
+    try { html = decodeURIComponent(obj.data); } catch (_) { return null; }
+
+    const pick = (re) => { const r = html.match(re); return r ? r : null; };
+    const q = pick(/data-quest-id="(\d+)"/);
+    const hp = pick(/prt-raid-gauge-inner"\s+style="width:\s*(\d+(?:\.\d+)?)%/);
+    const mem = pick(/prt-flees-in">\s*(\d+)\s*\/\s*(\d+)\s*</);
+    const name = pick(/txt-raid-name">([^<]*)</);
+    const enemy = pick(/class="img-enemy"[^>]*alt="(\d+)"/);
+
+    return {
+      raidInternalId: m[1],
+      questId: q ? q[1] : null,
+      hpPercent: hp ? Number(hp[1]) : null,
+      memberCurrent: mem ? Number(mem[1]) : null,
+      memberMax: mem ? Number(mem[2]) : null,
+      raidName: name ? name[1].trim() : null,
+      enemyId: enemy ? enemy[1] : null,
+    };
+  }
+
+  function emitSupporter(url, obj) {
+    const payload = extractSupporter(url, obj);
+    if (payload) window.postMessage({ __GBF_SUPPORTER_EVENT__: true, payload }, "*");
+  }
+
   // fetch hook
   const origFetch = window.fetch;
   window.fetch = function patchedFetch(input, init) {
@@ -55,6 +90,10 @@
           const payload = extractPayload(j);
           if (payload) emit(payload);
         }).catch(() => {});
+      }).catch(() => {});
+    } else if (isSupporterContentUrl(url)) {
+      p.then((res) => {
+        res.clone().json().then((j) => emitSupporter(url, j)).catch(() => {});
       }).catch(() => {});
     }
     return p;
@@ -77,6 +116,11 @@
           const payload = extractPayload(j);
           if (payload) emit(payload);
         } catch (_) {}
+      }, { once: true });
+    } else if (isSupporterContentUrl(this.__gbf_url__)) {
+      const url = this.__gbf_url__;
+      this.addEventListener("load", () => {
+        try { emitSupporter(url, JSON.parse(this.responseText)); } catch (_) {}
       }, { once: true });
     }
     return origSend.apply(this, arguments);
