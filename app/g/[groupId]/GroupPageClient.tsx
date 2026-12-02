@@ -52,7 +52,6 @@ const CLICK_MODE_KEY = "gbf-raid-click-mode";
 // クエストIDごとのURL末尾（1/5/0/7 など）を覚えておくキャッシュ
 const SUPPORTER_SUFFIX_CACHE_KEY = "gbf-supporter-suffix-by-quest";
 const GBF_SUPPORTER_BASE_URL = "https://game.granbluefantasy.jp/#quest/supporter_raid";
-const GBF_WINDOW_NAME = "gbf_raid_game";
 
 // 旧：参戦者数はグローバルキーのみだった（互換維持のため残す）
 const MEMBER_MAX_FILTER_KEY = "gbf-raid-member-max-filter";
@@ -567,15 +566,13 @@ function GroupPageInner({
       return;
     }
 
-    // 同じ名前のタブを使い回す（2回目以降はハッシュだけ変わるので再読み込みなし）
-    const w = window.open(url, GBF_WINDOW_NAME);
-    try {
-      w?.focus();
-    } catch {}
-
     addToCopied(raid.id);
-    setCopyMessage(`${raid.raid_id ? `ID ${raid.raid_id}` : getDisplayName(raid)} のサポーター選択画面を開きました`);
-    setTimeout(() => setCopyMessage(null), 1500);
+
+    // 新しいタブは開かず、このタブのままゲームへ遷移する
+    // （既読の保存を先に終わらせるため一拍おく）
+    setTimeout(() => {
+      window.location.href = url;
+    }, 0);
   }
 
   async function copyId(text: string | null, internalId?: string, notePrefix = "") {
