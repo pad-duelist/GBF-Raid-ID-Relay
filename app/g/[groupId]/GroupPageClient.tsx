@@ -46,6 +46,7 @@ const looksLikeUrl = (s: string | null | undefined): boolean =>
 const NOTIFY_ENABLED_KEY = "gbf-raid-notify-enabled";
 const NOTIFY_VOLUME_KEY = "gbf-raid-notify-volume";
 const AUTO_COPY_ENABLED_KEY = "gbf-raid-auto-copy-enabled";
+const SETTINGS_COLLAPSED_KEY = "gbf-raid-settings-collapsed";
 const COPIED_IDS_KEY = "gbf-copied-raid-ids";
 
 // クリック時の動作：IDコピー（従来） / サポーター石選択画面へ遷移
@@ -233,6 +234,22 @@ function GroupPageInner({
   const [notifyVolume, setNotifyVolume] = useState<number>(0.7);
 
   const [autoCopyEnabled, setAutoCopyEnabled] = useState<boolean>(true);
+  const [settingsCollapsed, setSettingsCollapsed] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (window.localStorage.getItem(SETTINGS_COLLAPSED_KEY) === "true") setSettingsCollapsed(true);
+  }, []);
+
+  const toggleSettingsCollapsed = () => {
+    setSettingsCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SETTINGS_COLLAPSED_KEY, String(next));
+      } catch {}
+      return next;
+    });
+  };
   const [lastAutoCopiedRaidId, setLastAutoCopiedRaidId] = useState<string | null>(null);
   const seenFilteredRaidIdsRef = useRef<Set<string>>(new Set());
   const autoCopyInitializedRef = useRef<boolean>(false);
@@ -1178,10 +1195,21 @@ function GroupPageInner({
                 GBF Raid ID Relay
               </Link>
             </h1>
-            <div className="text-xl font-bold text-white mt-1">{titleLine}</div>
+            <div className="flex items-center gap-2 mt-1">
+              <div className="text-xl font-bold text-white">{titleLine}</div>
+              <button
+                type="button"
+                onClick={toggleSettingsCollapsed}
+                aria-expanded={!settingsCollapsed}
+                title={settingsCollapsed ? "設定を表示" : "設定を隠す"}
+                className="bg-slate-700 hover:bg-slate-600 text-xs px-2 py-1 rounded whitespace-nowrap"
+              >
+                {settingsCollapsed ? "▼ 設定を表示" : "▲ 設定を隠す"}
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-col gap-2 sm:items-end">
+          <div className={`${settingsCollapsed ? "hidden" : "flex"} flex-col gap-2 sm:items-end`}>
             <div className="flex items-stretch gap-2">
               <div className="flex flex-col">
                 <label className="text-xs sm:text-sm text-slate-300 mb-1">マルチ絞り込み</label>
