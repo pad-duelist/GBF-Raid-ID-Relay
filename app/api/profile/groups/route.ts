@@ -1,6 +1,7 @@
 // app/api/profile/groups/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { claimPreApprovals } from "@/lib/adminAuth";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -27,6 +28,9 @@ export async function GET(req: NextRequest) {
       { status: 401 }
     );
   }
+
+  // 0. 管理画面で Discord ID 指定の先行許可があれば、ここで所属に変える
+  await claimPreApprovals(supabase, userId);
 
   // 1. このユーザーが所属しているグループID + status を取得
   const { data: memberships, error: mError } = await supabase

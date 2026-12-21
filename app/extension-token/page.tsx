@@ -226,12 +226,20 @@ export default function ExtensionUserIdPage() {
                     status が「管理者」のグループ分をまとめて表示します
                   </div>
                 </div>
-                <a
-                  href="/owner/raids"
-                  className="rounded bg-yellow-500/80 px-3 py-1 text-xs font-semibold text-black hover:bg-yellow-500"
-                >
-                  まとめへ
-                </a>
+                <div className="flex gap-2">
+                  <a
+                    href="/admin"
+                    className="rounded border border-yellow-500/60 px-3 py-1 text-xs font-semibold text-yellow-100 hover:bg-yellow-500/20"
+                  >
+                    アカウント管理
+                  </a>
+                  <a
+                    href="/owner/raids"
+                    className="rounded bg-yellow-500/80 px-3 py-1 text-xs font-semibold text-black hover:bg-yellow-500"
+                  >
+                    まとめへ
+                  </a>
+                </div>
               </li>
             )}
 
