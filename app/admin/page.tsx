@@ -2,8 +2,10 @@
 
 // app/admin/page.tsx
 // アカウント管理 (owner のグループを持つ人だけ)。
-// 承認待ち = ログインしたが自分のどのグループにも所属していない人。
-// 許可 = member として所属させる / 停止 = banned (入れない・投稿できない) / 削除 = 所属を外す。
+// 一覧は1つ (承認待ちが先頭)。「編集」で行を開き、グループをチェックして
+//   許可 = チェックしたグループに所属させる (外したグループからは外す)
+//   停止 = 全グループで banned (入れない・投稿できない)
+//   削除 = 全グループから外す (ログインアカウントは残り、承認待ちに戻る)
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
@@ -22,23 +24,7 @@ type Account = {
 };
 type PreApproval = { discord_id: string; group_id: string; created_at: string };
 
-const LABEL: Record<string, string> = {
-  owner: "管理者",
-  member: "許可済み",
-  banned: "停止",
-  removed: "停止",
-  disabled: "停止",
-  inactive: "停止",
-};
-const TAG: Record<string, string> = {
-  owner: "bg-yellow-500/15 text-yellow-200",
-  member: "bg-teal-500/15 text-teal-300",
-  pending: "bg-amber-500/15 text-amber-300",
-  blocked: "bg-rose-500/15 text-rose-300",
-};
-const tagClass = (s: string) =>
-  TAG[s] ?? (["banned", "removed", "disabled", "inactive"].includes(s) ? TAG.blocked : TAG.member);
-
+const BLOCKED = ["banned", "removed", "disabled", "inactive"];
 const fmt = (t: string | null) => (t ? new Date(t).toLocaleString("ja-JP") : "-");
 
 const btn =
@@ -46,6 +32,22 @@ const btn =
 const btnPrimary = `${btn} border-teal-400 bg-teal-400 font-bold text-slate-900 hover:bg-teal-300`;
 const btnNormal = `${btn} border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700`;
 const btnDanger = `${btn} border-rose-800 bg-transparent text-rose-300 hover:bg-rose-950`;
+const tagBase = "rounded px-2 py-0.5 text-[11px]";
+const TAG = {
+  owner: `${tagBase} bg-yellow-500/15 text-yellow-200`,
+  member: `${tagBase} bg-teal-500/15 text-teal-300`,
+  pending: `${tagBase} bg-amber-500/15 text-amber-300`,
+  blocked: `${tagBase} bg-rose-500/15 text-rose-300`,
+};
+
+type Kind = "pending" | "member" | "blocked" | "owner";
+function kindOf(a: Account): Kind {
+  const st = Object.values(a.memberships);
+  if (st.includes("owner")) return "owner";
+  if (st.includes("member")) return "member";
+  if (st.length > 0 && st.every((s) => BLOCKED.includes(s))) return "blocked";
+  return "pending";
+}
 
 export default function AdminPage() {
   const supabase = useMemo(() => getSupabaseBrowserClient(), []);
@@ -55,9 +57,11 @@ export default function AdminPage() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [preApprovals, setPreApprovals] = useState<PreApproval[] | null>([]);
-  const [groupId, setGroupId] = useState<string>("");
   const [filter, setFilter] = useState("");
+  const [editing, setEditing] = useState<string | null>(null);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
   const [preId, setPreId] = useState("");
+  const [preGroup, setPreGroup] = useState("");
   const [preMsg, setPreMsg] = useState("");
 
   const call = useCallback(
@@ -93,7 +97,7 @@ export default function AdminPage() {
       setGroups(d.groups ?? []);
       setAccounts(d.accounts ?? []);
       setPreApprovals(d.preApprovals ?? null);
-      setGroupId((cur) => cur || d.groups?.[0]?.id || "");
+      setPreGroup((cur) => cur || d.groups?.[0]?.id || "");
       setError(null);
     } catch (e: any) {
       setError(e?.message ?? String(e));
@@ -122,15 +126,40 @@ export default function AdminPage() {
 
   const groupName = (id: string) => groups.find((g) => g.id === id)?.name ?? id;
 
-  // 承認待ち = 自分のどのグループにも所属行が無い人
-  const waiting = accounts.filter((a) => !a.self && Object.keys(a.memberships).length === 0);
+  const startEdit = (a: Account) => {
+    if (editing === a.userId) {
+      setEditing(null);
+      return;
+    }
+    setEditing(a.userId);
+    setChecked(
+      new Set(Object.entries(a.memberships).filter(([, s]) => s === "member").map(([g]) => g))
+    );
+  };
+
+  const toggle = (gid: string) =>
+    setChecked((cur) => {
+      const n = new Set(cur);
+      if (n.has(gid)) n.delete(gid);
+      else n.add(gid);
+      return n;
+    });
+
+  // 承認待ちを先頭に、その中は新しい順 (API が新しい順で返す)
+  const ORDER: Record<Kind, number> = { pending: 0, member: 1, blocked: 2, owner: 3 };
+  const sorted = useMemo(
+    () => [...accounts].sort((x, y) => ORDER[kindOf(x)] - ORDER[kindOf(y)]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [accounts]
+  );
+  const nWait = accounts.filter((a) => !a.self && kindOf(a) === "pending").length;
 
   const q = filter.trim().toLowerCase();
   const shown = q
-    ? accounts.filter((a) =>
+    ? sorted.filter((a) =>
         [a.name, a.username, a.discordId, a.userId].some((v) => v && v.toLowerCase().includes(q))
       )
-    : accounts;
+    : sorted;
 
   const who = (a: Account) => (
     <div className="flex items-center gap-2">
@@ -152,91 +181,102 @@ export default function AdminPage() {
     </div>
   );
 
-  // 選択中グループでの操作ボタン
-  const actions = (a: Account) => {
-    if (!groupId || a.self) return null;
-    const st = a.memberships[groupId];
-    if (st === "owner") return <span className="text-xs text-slate-400">管理者</span>;
-    const name = a.name ?? a.discordId ?? a.userId;
-    return (
-      <div className="flex flex-wrap gap-1">
-        {st !== "member" && (
-          <button
-            className={btnPrimary}
-            disabled={busy}
-            onClick={() => act({ action: "set", userId: a.userId, groupId, status: "member" })}
-          >
-            許可
-          </button>
-        )}
-        {st !== "banned" && (
-          <button
-            className={btnNormal}
-            disabled={busy}
-            onClick={() => act({ action: "set", userId: a.userId, groupId, status: "banned" })}
-          >
-            停止
-          </button>
-        )}
-        {st && (
-          <button
-            className={btnDanger}
-            disabled={busy}
-            onClick={() =>
-              act(
-                { action: "delete", userId: a.userId, groupId },
-                `${name} を「${groupName(groupId)}」から外します。\n(ログインアカウント自体は残り、承認待ちに戻ります) よろしいですか？`
-              )
-            }
-          >
-            削除
-          </button>
-        )}
-      </div>
-    );
-  };
-
   const statusTags = (a: Account) => {
     const entries = Object.entries(a.memberships);
-    if (entries.length === 0) return <span className={`rounded px-2 py-0.5 text-[11px] ${TAG.pending}`}>承認待ち</span>;
+    if (entries.length === 0) return <span className={TAG.pending}>承認待ち</span>;
     return (
       <div className="flex flex-wrap gap-1">
         {entries.map(([gid, st]) => (
-          <span key={gid} className={`rounded px-2 py-0.5 text-[11px] ${tagClass(st)}`}>
-            {groups.length > 1 ? `${groupName(gid)}: ` : ""}
-            {LABEL[st] ?? st}
+          <span
+            key={gid}
+            className={st === "owner" ? TAG.owner : BLOCKED.includes(st) ? TAG.blocked : TAG.member}
+          >
+            {groupName(gid)}
+            {st === "owner" ? " (管理者)" : BLOCKED.includes(st) ? " (停止)" : ""}
           </span>
         ))}
       </div>
     );
   };
 
-  const table = (list: Account[]) => (
-    <div className="overflow-x-auto">
-      <table className="w-full border-collapse text-sm">
-        <thead>
-          <tr className="text-left text-xs text-slate-400">
-            <th className="border-b border-slate-700 px-1.5 py-2 font-normal">アカウント</th>
-            <th className="border-b border-slate-700 px-1.5 py-2 font-normal">状態</th>
-            <th className="border-b border-slate-700 px-1.5 py-2 font-normal">初回ログイン</th>
-            <th className="border-b border-slate-700 px-1.5 py-2 font-normal"></th>
-          </tr>
-        </thead>
-        <tbody>
-          {list.map((a) => (
-            <tr key={a.userId} className="align-middle">
-              <td className="border-b border-slate-800 px-1.5 py-2">{who(a)}</td>
-              <td className="border-b border-slate-800 px-1.5 py-2">{statusTags(a)}</td>
-              <td className="border-b border-slate-800 px-1.5 py-2 font-mono text-[11px] text-slate-400">
-                {fmt(a.createdAt)}
-              </td>
-              <td className="border-b border-slate-800 px-1.5 py-2">{actions(a)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
+  const editPanel = (a: Account) => {
+    const label = a.name ?? a.discordId ?? a.userId;
+    return (
+      <div className="rounded border border-slate-600 bg-slate-900/70 p-3">
+        <div className="mb-2 text-xs text-slate-400">グループ割り当て</div>
+        <div className="mb-3 flex flex-wrap gap-x-4 gap-y-2">
+          {groups.map((g) => {
+            const st = a.memberships[g.id];
+            const isOwner = st === "owner";
+            return (
+              <label key={g.id} className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-teal-400"
+                  checked={isOwner || checked.has(g.id)}
+                  disabled={isOwner || busy}
+                  onChange={() => toggle(g.id)}
+                />
+                <span>{g.name}</span>
+                {isOwner && <span className="text-[11px] text-yellow-200">(管理者)</span>}
+                {st && BLOCKED.includes(st) && <span className="text-[11px] text-rose-300">(停止中)</span>}
+              </label>
+            );
+          })}
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            className={btnPrimary}
+            disabled={busy}
+            onClick={async () => {
+              const ids = Array.from(checked);
+              const msg =
+                ids.length === 0
+                  ? `${label} をどのグループにも所属させません (承認待ちに戻ります)。よろしいですか？`
+                  : undefined;
+              const r = await act({ action: "assign", userId: a.userId, groupIds: ids }, msg);
+              if (r) setEditing(null);
+            }}
+          >
+            許可
+          </button>
+          <button
+            className={btnNormal}
+            disabled={busy}
+            onClick={async () => {
+              const r = await act(
+                { action: "block", userId: a.userId },
+                `${label} を停止します (全グループで閲覧・投稿できなくなります)。よろしいですか？`
+              );
+              if (r) setEditing(null);
+            }}
+          >
+            停止
+          </button>
+          <button
+            className={btnDanger}
+            disabled={busy}
+            onClick={async () => {
+              const r = await act(
+                { action: "remove", userId: a.userId },
+                `${label} を全グループから外します。\n(ログインアカウント自体は残り、承認待ちに戻ります) よろしいですか？`
+              );
+              if (r) setEditing(null);
+            }}
+          >
+            削除
+          </button>
+          <button className={btnNormal} disabled={busy} onClick={() => setEditing(null)}>
+            キャンセル
+          </button>
+        </div>
+        <div className="mt-2 text-[11px] text-slate-400">
+          許可: チェックしたグループに所属させ、外したグループからは外す / 停止: 全グループで停止 /
+          削除: 全グループから外す
+        </div>
+      </div>
+    );
+  };
 
   const submitPre = async () => {
     const id = preId.trim();
@@ -245,7 +285,7 @@ export default function AdminPage() {
       return;
     }
     setPreMsg("登録中…");
-    const r = await act({ action: "preapprove", discordId: id, groupId });
+    const r = await act({ action: "preapprove", discordId: id, groupId: preGroup });
     if (!r) {
       setPreMsg("登録できませんでした");
       return;
@@ -261,6 +301,8 @@ export default function AdminPage() {
   };
 
   const sec = "mb-4 rounded-lg border border-slate-700 bg-slate-800/60 p-4";
+  const th = "border-b border-slate-700 px-1.5 py-2 font-normal";
+  const td = "border-b border-slate-800 px-1.5 py-2";
 
   return (
     <div className="min-h-screen bg-slate-900 px-4 pb-16 pt-6 text-sm text-slate-100">
@@ -278,30 +320,65 @@ export default function AdminPage() {
 
         {!loading && !error && (
           <>
-            <div className={`${sec} flex flex-wrap items-center gap-2`}>
-              <span className="text-xs text-slate-400">操作するグループ</span>
-              <select
-                value={groupId}
-                onChange={(e) => setGroupId(e.target.value)}
-                className="rounded border border-slate-600 bg-slate-900 px-2 py-1"
-              >
-                {groups.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
-              <span className="text-xs text-slate-400">
-                許可 / 停止 / 削除 はこのグループに対して行われます
-              </span>
-            </div>
-
             <div className={sec}>
-              <h2 className="mb-2 font-semibold">
-                承認待ち{" "}
-                {waiting.length > 0 && <span className="text-xs text-slate-400">({waiting.length}件)</span>}
-              </h2>
-              {waiting.length ? table(waiting) : <div className="text-slate-400">承認待ちはありません。</div>}
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                <h2 className="font-semibold">ユーザー</h2>
+                <span className="text-xs text-slate-400">({accounts.length}件)</span>
+                {nWait > 0 && <span className={TAG.pending}>承認待ち {nWait}件</span>}
+                <input
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  placeholder="名前 / Discord ID で絞り込み"
+                  className="ml-auto min-w-[180px] rounded border border-slate-600 bg-slate-900 px-2 py-1 text-xs"
+                />
+              </div>
+              {shown.length === 0 ? (
+                <div className="text-slate-400">該当するユーザーはいません。</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-sm">
+                    <thead>
+                      <tr className="text-left text-xs text-slate-400">
+                        <th className={th}>アカウント</th>
+                        <th className={th}>状態</th>
+                        <th className={th}>初回ログイン</th>
+                        <th className={th}></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shown.map((a) => (
+                        <React.Fragment key={a.userId}>
+                          <tr className={editing === a.userId ? "bg-slate-700/30" : ""}>
+                            <td className={td}>{who(a)}</td>
+                            <td className={td}>{statusTags(a)}</td>
+                            <td className={`${td} font-mono text-[11px] text-slate-400`}>{fmt(a.createdAt)}</td>
+                            <td className={`${td} text-right`}>
+                              {a.self ? (
+                                <span className="text-xs text-slate-400">自分</span>
+                              ) : (
+                                <button
+                                  className={editing === a.userId ? btnPrimary : btnNormal}
+                                  disabled={busy}
+                                  onClick={() => startEdit(a)}
+                                >
+                                  編集
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                          {editing === a.userId && (
+                            <tr>
+                              <td colSpan={4} className={td}>
+                                {editPanel(a)}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
             <div className={sec}>
@@ -314,15 +391,26 @@ export default function AdminPage() {
                   placeholder="例: 123456789012345678"
                   className="min-w-[200px] flex-1 rounded border border-slate-600 bg-slate-900 px-2.5 py-1.5"
                 />
-                <button className={btnPrimary} disabled={busy || !groupId} onClick={submitPre}>
+                <select
+                  value={preGroup}
+                  onChange={(e) => setPreGroup(e.target.value)}
+                  className="rounded border border-slate-600 bg-slate-900 px-2 py-1.5"
+                >
+                  {groups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+                <button className={btnPrimary} disabled={busy || !preGroup} onClick={submitPre}>
                   許可する
                 </button>
                 <span className="font-mono text-[11px] text-slate-400">{preMsg}</span>
               </div>
               <div className="mt-2 text-[11px] leading-relaxed text-slate-400">
-                相手がまだ一度もログインしていなくても登録できます (相手が初めてログインして
-                マイページを開いた時に「{groupName(groupId)}」へ所属します)。相手の Discord ID は、相手側で
-                設定 → 詳細設定 → 開発者モードをON → 自分のアイコンを右クリック → 「ユーザーIDをコピー」で分かります。
+                相手がまだ一度もログインしていなくても登録できます (相手が初めてログインしてマイページを開いた時に
+                選んだグループへ所属します)。相手の Discord ID は、相手側で 設定 → 詳細設定 → 開発者モードをON →
+                自分のアイコンを右クリック → 「ユーザーIDをコピー」で分かります。
               </div>
               {preApprovals === null && (
                 <div className="mt-2 text-[11px] text-amber-300">
@@ -352,29 +440,15 @@ export default function AdminPage() {
             </div>
 
             <div className={sec}>
-              <div className="mb-2 flex flex-wrap items-center gap-2">
-                <h2 className="font-semibold">すべてのアカウント</h2>
-                <span className="text-xs text-slate-400">({accounts.length}件)</span>
-                <input
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                  placeholder="名前 / Discord ID で絞り込み"
-                  className="ml-auto min-w-[180px] rounded border border-slate-600 bg-slate-900 px-2 py-1 text-xs"
-                />
-              </div>
-              {shown.length ? table(shown) : <div className="text-slate-400">該当するアカウントはありません。</div>}
-            </div>
-
-            <div className={sec}>
               <h2 className="mb-1 font-semibold">状態の意味</h2>
               <div className="text-[11px] leading-loose text-slate-400">
-                <b className="text-slate-200">許可済み</b>: そのグループの救援一覧を見られ、拡張機能から投稿できる。
+                <b className="text-slate-200">許可</b>: チェックしたグループの救援一覧を見られ、拡張機能から投稿できる。
                 <br />
                 <b className="text-slate-200">承認待ち</b>: ログインはしたが、どのグループにも所属していない。
                 <br />
-                <b className="text-slate-200">停止</b>: そのグループに入れず、投稿もできない (所属の記録は残る)。
+                <b className="text-slate-200">停止</b>: どのグループにも入れず、投稿もできない (記録は残る)。
                 <br />
-                <b className="text-slate-200">削除</b>: そのグループの所属を外す (ログインアカウント自体は残り、承認待ちに戻る)。
+                <b className="text-slate-200">削除</b>: 全グループから外す (ログインアカウント自体は残り、承認待ちに戻る)。
               </div>
             </div>
           </>

@@ -2,7 +2,10 @@
 // 管理画面 (/admin) の API。owner のグループを持つ人だけが使える。
 //
 //   GET  … 自分が owner のグループ、全登録ユーザーとその所属、先行許可の一覧
-//   POST … { action:"set", userId, groupId, status:"member"|"banned" }  許可 / 停止
+//   POST … { action:"assign", userId, groupIds:[...] }  チェックしたグループに許可、外したグループからは外す
+//          { action:"block", userId }                   全グループで停止
+//          { action:"remove", userId }                  全グループから外す
+//          { action:"set", userId, groupId, status:"member"|"banned" }  1グループだけ許可 / 停止
 //          { action:"delete", userId, groupId }                          所属を外す
 //          { action:"preapprove", discordId, groupId }                   Discord ID で先に許可
 //          { action:"unpreapprove", discordId, groupId }                 先行許可の取り消し
@@ -111,6 +114,77 @@ export async function POST(req: NextRequest) {
   }
 
   const action = String(body?.action ?? "");
+
+  // ── アカウント単位の操作 (自分が owner の全グループに対して) ──
+  //   assign: groupIds に入っているグループは member、入っていないグループからは外す
+  //   block : 全グループで banned (所属が無いグループにも停止の行を作る)
+  //   remove: 全グループから外す (承認待ちに戻る)
+  if (action === "assign" || action === "block" || action === "remove") {
+    const userId = String(body?.userId ?? "");
+    if (!userId) return j({ ok: false, error: "bad_payload" }, 400);
+    if (userId === caller.userId) return j({ ok: false, error: "cannot_change_self" }, 400);
+
+    const want = new Set<string>(
+      Array.isArray(body?.groupIds) ? body.groupIds.map((x: unknown) => String(x)) : []
+    );
+    for (const gid of Array.from(want)) {
+      if (!caller.ownedGroupIds.includes(gid)) return j({ ok: false, error: "forbidden_group" }, 403);
+    }
+
+    const { data: rows, error: rErr } = await supabase
+      .from("group_memberships")
+      .select("id,group_id,status")
+      .eq("user_id", userId)
+      .in("group_id", caller.ownedGroupIds);
+    if (rErr) return j({ ok: false, error: "db_error" }, 500);
+    const byGroup = new Map<string, { id: number; status: string }>();
+    for (const r of rows ?? []) byGroup.set(String(r.group_id), { id: r.id, status: String(r.status) });
+
+    let discordName: string | null | undefined;
+    const nameOf = async () => {
+      if (discordName !== undefined) return discordName;
+      const { data: prof } = await supabase
+        .from("profiles")
+        .select("discord_name")
+        .eq("user_id", userId)
+        .maybeSingle();
+      discordName = prof?.discord_name ?? null;
+      if (!discordName) {
+        const { data: u } = await supabase.auth.admin.getUserById(userId);
+        const meta: any = u?.user?.user_metadata ?? {};
+        discordName = meta.name ?? meta.full_name ?? null;
+      }
+      return discordName;
+    };
+
+    for (const gid of caller.ownedGroupIds) {
+      const cur = byGroup.get(gid);
+      if (cur?.status === "owner") continue; // 管理者の行には触らない
+
+      let target: "member" | "banned" | null;
+      if (action === "assign") target = want.has(gid) ? "member" : null;
+      else if (action === "block") target = "banned";
+      else target = null;
+
+      let error: any = null;
+      if (target === null) {
+        if (cur) ({ error } = await supabase.from("group_memberships").delete().eq("id", cur.id));
+      } else if (cur) {
+        if (cur.status !== target)
+          ({ error } = await supabase.from("group_memberships").update({ status: target }).eq("id", cur.id));
+      } else {
+        ({ error } = await supabase
+          .from("group_memberships")
+          .insert({ group_id: gid, user_id: userId, status: target, discord_name: await nameOf() }));
+      }
+      if (error) {
+        console.error("[admin/accounts]", action, error);
+        return j({ ok: false, error: "db_error" }, 500);
+      }
+    }
+    return j({ ok: true });
+  }
+
   const groupId = String(body?.groupId ?? "");
   if (!caller.ownedGroupIds.includes(groupId)) return j({ ok: false, error: "forbidden_group" }, 403);
 
