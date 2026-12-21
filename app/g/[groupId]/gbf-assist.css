@@ -1,0 +1,392 @@
+/*
+ * 救援検索画面（#quest/assist）の見た目を流用したスタイル。
+ * 救援検索.HTML に埋め込まれていたページCSSから必要なルールだけを抜き出し、
+ * .gbf-assist の中だけに効くようにしている。
+ *
+ * 注意: 画像は公式サーバー(akamaized)から直接読み込んでいる。
+ * スプライトのファイル名（parts-s430156c766.png など）はハッシュ付きなので、
+ * ゲーム側のアセット更新で 404 になったら、最新の救援検索画面HTMLから
+ * URLを取り直して ASSET 部分を差し替えること。
+ */
+
+.gbf-assist {
+  --gbf-zoom: 1;
+  zoom: var(--gbf-zoom);
+  width: 320px;
+  margin: 0 auto;
+  font-size: 10px;
+  line-height: 1;
+  color: #f2eee2;
+  font-family: "Hiragino Kaku Gothic ProN", "ヒラギノ角ゴ ProN W3", Meiryo, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+@media (min-width: 370px) {
+  .gbf-assist {
+    --gbf-zoom: 1.15;
+  }
+}
+@media (min-width: 640px) {
+  .gbf-assist {
+    --gbf-zoom: 1.5;
+  }
+}
+/* Tailwind の preflight は border-box なので、ゲーム側と同じ content-box に戻す */
+.gbf-assist *,
+.gbf-assist *::before,
+.gbf-assist *::after {
+  box-sizing: content-box;
+}
+
+/* ===== タブ（クリック時の動作切り替えに使う） ===== */
+.gbf-assist .prt-2tabs {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 1px;
+  position: relative;
+}
+.gbf-assist .prt-2tabs::after {
+  display: block;
+  background: url("https://prd-game-a-granbluefantasy.akamaized.net/assets/img_low/sprite/v3/ui/tabs-s442c31a532.png") no-repeat 0 -328px;
+  background-size: 320px 343px;
+  width: 320px;
+  height: 15px;
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  z-index: 2;
+  content: "";
+  pointer-events: none;
+}
+.gbf-assist .btn-tabs {
+  display: block;
+  background: url("https://prd-game-a-granbluefantasy.akamaized.net/assets/img_low/sprite/v3/ui/tabs-s442c31a532.png") no-repeat 0 -54px;
+  background-size: 320px 343px;
+  width: 159px;
+  height: 28px;
+  padding-top: 20px;
+  border: 0;
+  cursor: pointer;
+  color: #e3e0d5;
+  text-shadow: 0 0 1px #3f3f3f, 0 0 1px #3f3f3f, 0 0 1px #3f3f3f, 0 0 1px #3f3f3f,
+    0 0 2px #3f3f3f, 0 0 2px #3f3f3f, 0 0 2px #3f3f3f, 0 0 2px #3f3f3f;
+  position: relative;
+  z-index: 1;
+  text-align: center;
+  font-size: 14px;
+  font-family: inherit;
+  line-height: 1;
+}
+.gbf-assist .btn-tabs.active {
+  background-position: 0 0;
+  text-shadow: 0 0 1px #11333d, 0 0 1px #11333d, 0 0 1px #11333d, 0 0 1px #11333d,
+    0 0 2px #11333d, 0 0 2px #11333d, 0 0 2px #11333d, 0 0 2px #11333d;
+  z-index: 3;
+}
+
+/* ===== リスト外枠 ===== */
+.gbf-assist .prt-assist-frame {
+  width: 320px;
+  min-height: 68px;
+  margin: 5px auto 0;
+  position: relative;
+  z-index: 1;
+  overflow-x: hidden;
+}
+.gbf-assist .prt-assist-frame::before {
+  border-image: url("https://prd-game-a-granbluefantasy.akamaized.net/assets/img_low/sp/quest/assist/assets/frame/bg_assist_list_top.png?1796938253")
+    50 0 18 fill stretch round;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: -1;
+  border-width: 50px 0 18px;
+  border-style: solid;
+  content: "";
+}
+.gbf-assist .prt-assist-frame-bottom {
+  background: url("https://prd-game-a-granbluefantasy.akamaized.net/assets/img_low/sp/quest/assist/assets/frame/bg_assist_list_bottom.png?1796938253") no-repeat;
+  background-size: 320px 18px;
+  width: 320px;
+  height: 18px;
+  margin: 0 auto;
+}
+.gbf-assist .txt-multi-title {
+  padding-top: 15px;
+  text-align: center;
+  font-size: 12px;
+  color: #f2eee2;
+  line-height: 1;
+  text-shadow: 0 0 1px #150f0f, 0 0 1px #150f0f, 0 0 1px #150f0f, 0 0 2px #150f0f,
+    0 0 2px #150f0f, 0 0 2px #150f0f;
+}
+.gbf-assist .btn-search-refresh {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 10;
+  display: block;
+  background: url("https://prd-game-a-granbluefantasy.akamaized.net/assets/img_low/sprite/v3/quest/search/parts-s7f042f092e.png") no-repeat 0 -906px;
+  background-size: 284px 1293px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+.gbf-assist .btn-search-refresh:disabled {
+  filter: grayscale(0.8) brightness(0.6) contrast(1);
+  cursor: default;
+}
+.gbf-assist .prt-raid-list {
+  width: 303px;
+  min-height: 80px;
+  margin: 18px auto 0;
+  padding-bottom: 4px;
+}
+.gbf-assist .txt-no-multi {
+  padding: 30px 0;
+  font-size: 12px;
+  text-align: center;
+  line-height: 1.4;
+}
+
+/* ===== 救援1件 ===== */
+.gbf-assist .lis-raid {
+  background: url("https://prd-game-a-granbluefantasy.akamaized.net/assets/img_low/sp/quest/assist/bnr_assist_normal_s.png?1796938254") no-repeat;
+  background-size: 303px 81px;
+  width: 294px;
+  height: 74px;
+  display: flex;
+  margin: 5px auto 0;
+  padding: 7px 0 0 9px;
+  position: relative;
+  cursor: pointer;
+  user-select: none;
+  transition: opacity 0.15s, filter 0.15s;
+}
+.gbf-assist .lis-raid:first-child {
+  margin-top: 0;
+}
+.gbf-assist .lis-raid:hover {
+  filter: brightness(1.12);
+}
+/* コピー済みは暗く */
+.gbf-assist .lis-raid.is-copied {
+  opacity: 0.55;
+}
+/* 自動コピーした行は枠を光らせる */
+.gbf-assist .lis-raid.is-auto-copied {
+  outline: 2px solid #50d552;
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+/* 早期送信（ID待ち）はフレンド枠の見た目にする */
+.gbf-assist .lis-raid.is-pending {
+  background-image: url("https://prd-game-a-granbluefantasy.akamaized.net/assets/img_low/sp/quest/assist/bnr_assist_friend_s.png?1796938254");
+}
+
+.gbf-assist .lis-raid .prt-raid-thumbnail {
+  padding: 1px 3px 0 0;
+  position: relative;
+}
+.gbf-assist .lis-raid .img-raid-thumbnail {
+  display: block;
+  width: 90px;
+  height: 63px;
+}
+.gbf-assist .lis-raid .img-raid-thumbnail.is-empty {
+  background: rgba(0, 0, 0, 0.35);
+  border-radius: 3px;
+}
+.gbf-assist .lis-raid .prt-raid-info {
+  flex: 1;
+  width: 180px;
+  position: relative;
+}
+.gbf-assist .lis-raid .txt-raid-name {
+  color: #f2eee2;
+  text-shadow: 0 0 1px #371b16, 0 0 1px #371b16, 0 0 1px #371b16, 0 0 1px #371b16,
+    0 0 2px #371b16, 0 0 2px #371b16, 0 0 2px #371b16, 0 0 2px #371b16;
+  padding: 4px 0 2px;
+  width: 180px;
+  height: 12px;
+  font-size: 12px;
+  line-height: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gbf-assist .lis-raid .txt-raid-name.is-long {
+  font-size: 10px;
+}
+
+/* 右上のバッジ（サポーター遷移モード表示） */
+.gbf-assist .prt-item-effect {
+  position: absolute;
+  top: -5px;
+  right: 16px;
+  z-index: 2;
+}
+.gbf-assist .prt-mode-badge {
+  display: inline-block;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 8px;
+  line-height: 1.2;
+  color: #fff;
+  background: linear-gradient(#3aa3d6 0%, #1d6f9e 100%);
+  border: 1px solid #0e3e5c;
+}
+.gbf-assist .prt-mode-badge.is-disabled {
+  background: linear-gradient(#6b6b6b 0%, #3a3a3a 100%);
+  border-color: #222;
+  color: #ccc;
+}
+
+/* HPゲージ + ID */
+.gbf-assist .prt-raid-status {
+  display: flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 0 0 17px;
+}
+.gbf-assist .prt-raid-gauge {
+  display: block;
+  background: url("https://prd-game-a-granbluefantasy.akamaized.net/assets/img_low/sprite/v3/quest/assist/parts-s430156c766.png") no-repeat 0 -1756px;
+  background-size: 303px 1934px;
+  width: 77px;
+  height: 4px;
+  padding: 2px 6px 2px 2px;
+  position: relative;
+  flex: none;
+}
+.gbf-assist .prt-raid-gauge::before {
+  position: absolute;
+  top: -2px;
+  left: -17px;
+  color: #f2eee2;
+  text-shadow: 0 0 1px #c73636, 0 0 1px #c73636, 0 0 1px #c73636, 0 0 1px #c73636,
+    0 0 2px #c73636, 0 0 2px #c73636, 0 0 2px #c73636, 0 0 2px #c73636;
+  content: "HP";
+  font-size: 10px;
+}
+.gbf-assist .prt-raid-gauge-inner {
+  background-image: linear-gradient(#ffa47e 0%, #f6bbbb 20%, #d74034 50%, #661515 55%, #d74034 100%);
+  border-radius: 2px;
+  width: 100%;
+  height: 100%;
+  position: relative;
+}
+/* 本家のBP表示の枠に救援IDを入れる */
+.gbf-assist .prt-use-ap {
+  background-image: linear-gradient(#515051 0%, #1c1616 100%);
+  border-radius: 10px;
+  width: 64px;
+  padding: 2px 0 3px;
+  margin-left: 3px;
+  text-align: center;
+  font-size: 10px;
+  font-family: Consolas, "Courier New", monospace;
+  letter-spacing: 0.5px;
+  color: #f2eee2;
+}
+.gbf-assist .prt-use-ap.decreased {
+  color: #150f0f;
+  text-shadow: 0 0 1px #ffe394, 0 0 1px #ffe394, 0 0 2px #ffe394;
+  background-image: linear-gradient(#f0d985 0%, #c49b31 50%, #8a6e15 100%);
+  border-bottom: 1px solid #5c4d1e;
+  padding-bottom: 2px;
+  font-family: inherit;
+  letter-spacing: 0;
+}
+
+/* 参加人数 / 経過時間 */
+.gbf-assist .prt-raid-subinfo {
+  display: flex;
+  align-items: center;
+  height: 14px;
+  margin-top: 2px;
+}
+.gbf-assist .prt-flees-in,
+.gbf-assist .prt-remaining-time {
+  color: #f2eee2;
+  text-shadow: 0 0 1px #258eb5, 0 0 1px #258eb5, 0 0 1px #258eb5, 0 0 1px #258eb5,
+    0 0 2px #258eb5, 0 0 2px #258eb5, 0 0 2px #258eb5, 0 0 2px #258eb5;
+  position: relative;
+}
+.gbf-assist .prt-flees-in {
+  padding: 0 4px 0 13px;
+}
+.gbf-assist .prt-flees-in.is-few {
+  color: #b6ff9e;
+}
+.gbf-assist .prt-flees-in::before {
+  position: absolute;
+  top: -3px;
+  left: -4px;
+  display: block;
+  background: url("https://prd-game-a-granbluefantasy.akamaized.net/assets/img_low/sprite/v3/quest/assist/parts_common-sb8e286f617.png") no-repeat 0 -248px;
+  background-size: 144px 265px;
+  width: 17px;
+  height: 17px;
+  content: "";
+}
+.gbf-assist .prt-remaining-time {
+  padding-left: 19px;
+}
+.gbf-assist .prt-remaining-time::before {
+  position: absolute;
+  top: -2px;
+  left: 0;
+  display: inline-block;
+  background: url("https://prd-game-a-granbluefantasy.akamaized.net/assets/img_low/sprite/v3/quest/assist/parts-s430156c766.png") no-repeat 0 -1842px;
+  background-size: 303px 1934px;
+  width: 17px;
+  height: 17px;
+  content: "";
+}
+/* 本家の「BP 1/2」の位置にHP%を出す */
+.gbf-assist .txt-half-campaign {
+  position: absolute;
+  top: 38px;
+  right: 14px;
+  color: #ffff5f;
+  text-shadow: 0 0 1px #150f0f, 0 0 1px #150f0f, 0 0 1px #150f0f, 0 0 1px #150f0f,
+    0 0 2px #150f0f, 0 0 2px #150f0f, 0 0 2px #150f0f, 0 0 2px #150f0f;
+  font-size: 10px;
+}
+
+/* 救援依頼者 + HP値 */
+.gbf-assist .prt-request-info {
+  display: flex;
+  align-items: center;
+  height: 21px;
+  margin-top: -2px;
+  position: relative;
+}
+.gbf-assist .txt-request {
+  color: #d9d3bf;
+  text-shadow: 0 0 1px #150f0f, 0 0 1px #150f0f, 0 0 1px #150f0f, 0 0 1px #150f0f,
+    0 0 2px #150f0f, 0 0 2px #150f0f, 0 0 2px #150f0f, 0 0 2px #150f0f;
+  font-size: 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 95px;
+  height: 11px;
+  margin: 2px 0 0;
+  padding: 0 2px;
+}
+.gbf-assist .txt-request-name {
+  color: #f2eee2;
+}
+.gbf-assist .txt-hp-value {
+  margin: 2px 18px 0 auto;
+  font-size: 8px;
+  font-family: Consolas, "Courier New", monospace;
+  color: #d9d3bf;
+  text-shadow: 0 0 1px #150f0f, 0 0 1px #150f0f, 0 0 2px #150f0f;
+  white-space: nowrap;
+}

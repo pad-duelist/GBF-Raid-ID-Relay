@@ -6,6 +6,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { formatTimeAgo } from "@/lib/timeAgo";
 import { formatNumberWithComma } from "@/lib/numberFormat";
+import GbfAssistList, { type AssistCardItem } from "./GbfAssistList";
 import { useBattleNameMap } from "@/lib/useBattleNameMap";
 import useBattleMapping, { normalizeKey } from "@/lib/useBattleMapping";
 
@@ -1118,22 +1119,6 @@ function GroupPageInner({
     return raw;
   };
 
-  const hpPercentStyle = (raw: number | null | undefined): React.CSSProperties => {
-    const p = normalizePercent(raw);
-    if (p == null) return { color: "#94a3b8" };
-    if (p >= 99) return { color: "#50d552", fontWeight: 600 };
-    if (p >= 90) return { color: "#b9d5b2 ", fontWeight: 500 };
-    if (p <= 25) return { color: "#ff6347", fontWeight: 600 };
-    if (p <= 50) return { color: "#e8d979", fontWeight: 500 };
-    return { color: "#cbd5e1" };
-  };
-
-  const memberCountStyle = (count: number | null | undefined): React.CSSProperties => {
-    if (count == null) return { color: "#94a3b8" };
-    if (count <= 2) return { color: "#50d552", fontWeight: 600 };
-    return { color: "#94a3b8" };
-  };
-
   const uniqueBosses = Array.from(
     new Set(
       raids
@@ -1270,37 +1255,6 @@ function GroupPageInner({
             </div>
 
             <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm">
-              <div
-                className="inline-flex rounded border border-slate-600 overflow-hidden"
-                role="group"
-                aria-label="クリック時の動作"
-              >
-                {(
-                  [
-                    ["copy", "IDコピー"],
-                    ["supporter", "サポーター遷移"],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={clickMode === mode}
-                    onClick={() => {
-                      markUserGesture();
-                      setClickMode(mode);
-                    }}
-                    className={
-                      "px-2 h-9 text-xs whitespace-nowrap transition-colors " +
-                      (clickMode === mode
-                        ? "bg-sky-600 text-white font-bold"
-                        : "bg-slate-800 text-slate-300 hover:bg-slate-700")
-                    }
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
               <label className="inline-flex items-center gap-1 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -1339,18 +1293,6 @@ function GroupPageInner({
 
               <button
                 type="button"
-                onClick={() => {
-                  markUserGesture();
-                  setLoading(true);
-                  void fetchRaidsRef.current();
-                }}
-                className="bg-slate-700 hover:bg-slate-600 text-xs px-2 py-1 rounded h-9 flex items-center"
-              >
-                更新
-              </button>
-
-              <button
-                type="button"
                 onClick={() => router.push("/extension-token")}
                 title="ユーザーID・所属グループ・拡張機能の案内ページへ"
                 className="bg-slate-700 hover:bg-slate-600 text-xs px-2 py-1 rounded h-9 flex items-center whitespace-nowrap"
@@ -1363,124 +1305,51 @@ function GroupPageInner({
 
         {copyMessage && <div className="text-sm text-emerald-300">{copyMessage}</div>}
 
-        {loading ? (
-          <div>読み込み中...</div>
-        ) : filteredRaids.length === 0 ? (
-          <div className="text-slate-400 text-sm">まだIDが流れていません。</div>
-        ) : (
-          <div className="space-y-2">
-            {filteredRaids.map((raid) => {
-              const created = new Date(raid.created_at);
-              const timeAgo = formatTimeAgo(created);
-
-              const labelName = getDisplayName(raid);
-              const imageUrl = getImageUrl(raid);
-
-              const percentRaw = raid.hp_percent;
-              const percentNorm = normalizePercent(percentRaw);
-              const percentDisplay = percentNorm == null ? null : `${percentNorm.toFixed(1)}%`;
-
-              const hpValueNumber = raid.hp_value != null ? raid.hp_value : null;
-
-              const memberText =
-                raid.member_current != null && raid.member_max != null
-                  ? `${raid.member_current}/${raid.member_max}`
-                  : null;
-
-              const isAutoCopied = raid.id === lastAutoCopiedRaidId;
-              const isCopied = copiedIds.has(raid.id);
-
-              const supporterMode = clickMode === "supporter";
-              const canOpenSupporter = supporterMode && buildSupporterUrl(raid) != null;
-
-              return (
-                <div
-                  key={raid.id}
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                  }}
-                  onClick={() => (supporterMode ? openSupporter(raid) : copyId(raid.raid_id, raid.id))}
-                  title={
-                    !supporterMode
-                      ? "クリックでIDをコピー"
-                      : canOpenSupporter
-                      ? "クリックでサポーター選択画面へ"
-                      : "サポーターURLを作れないためIDコピーになります"
-                  }
-                  className={
-                    "flex items-center justify-between bg-slate-800/80 rounded-lg px-3 py-2 text-sm shadow cursor-pointer hover:bg-slate-700/80 transition-colors select-none" +
-                    (isAutoCopied ? " ring-2 ring-emerald-400" : "") +
-                    (isCopied ? " opacity-60" : "")
-                  }
-                >
-                  <div className="flex items-center gap-3">
-                    {imageUrl && (
-                      <img
-                        src={imageUrl}
-                        alt={labelName}
-                        style={{ width: 90, height: 63 }}
-                        className="rounded"
-                      />
-                    )}
-                    <div className="flex flex-col">
-                      <div className="flex items-center gap-2">
-                        {raid.raid_id ? (
-                          <span className="font-mono text-base underline decoration-dotted">
-                            {raid.raid_id}
-                          </span>
-                        ) : (
-                          <span
-                            className="text-xs px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 whitespace-nowrap"
-                            title="送信者がサポーター選択画面に入った時点の速報です。参戦するとIDとHPが表示されます"
-                          >
-                            ID待ち
-                          </span>
-                        )}
-                        <span className="text-xs text-slate-400">{timeAgo}</span>
-                        {supporterMode &&
-                          (canOpenSupporter ? (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-600/30 text-sky-300 whitespace-nowrap">
-                              サポーター選択へ
-                            </span>
-                          ) : (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-400 whitespace-nowrap">
-                              IDコピーのみ
-                            </span>
-                          ))}
-                      </div>
-                      <div className="text-xs text-slate-300">{labelName}</div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col items-end gap-1">
-                    <div className="text-xs text-slate-300">{raid.user_name ?? "匿名"}</div>
-
-                    {memberText && (
-                      <div style={memberCountStyle(raid.member_current)} className="text-xs font-mono">
-                        {memberText}
-                      </div>
-                    )}
-
-                    <div className="text-xs">
-                      {hpValueNumber != null ? (
-                        <span style={hpPercentStyle(percentRaw)} className="mr-2 font-mono">
-                          {formatNumberWithComma(hpValueNumber)} HP
-                        </span>
-                      ) : (
-                        <span className="text-slate-400 mr-2">HP 不明</span>
-                      )}
-                      {percentDisplay ? (
-                        <span style={hpPercentStyle(percentRaw)} className="text-xs font-mono">
-                          {percentDisplay}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+        <GbfAssistList
+          tabMode={clickMode}
+          onTabChange={(mode) => {
+            markUserGesture();
+            setClickMode(mode);
+          }}
+          onRefresh={() => {
+            markUserGesture();
+            setLoading(true);
+            void fetchRaidsRef.current();
+          }}
+          refreshing={loading}
+          loading={loading}
+          emptyText="まだIDが流れていません。"
+          items={filteredRaids.map((raid): AssistCardItem => {
+            const supporterMode = clickMode === "supporter";
+            const canOpenSupporter = supporterMode && buildSupporterUrl(raid) != null;
+            const percentNorm = normalizePercent(raid.hp_percent);
+            return {
+              key: raid.id,
+              imageUrl: getImageUrl(raid),
+              name: getDisplayName(raid),
+              raidId: raid.raid_id,
+              hpPercent: percentNorm,
+              hpValueText: raid.hp_value != null ? formatNumberWithComma(raid.hp_value) : null,
+              memberCurrent: raid.member_current,
+              memberMax: raid.member_max,
+              timeAgo: formatTimeAgo(new Date(raid.created_at)),
+              userName: raid.user_name ?? "匿名",
+              isCopied: copiedIds.has(raid.id),
+              isAutoCopied: raid.id === lastAutoCopiedRaidId,
+              modeBadge: supporterMode
+                ? canOpenSupporter
+                  ? { text: "サポーター選択へ", disabled: false }
+                  : { text: "IDコピーのみ", disabled: true }
+                : null,
+              title: !supporterMode
+                ? "クリックでIDをコピー"
+                : canOpenSupporter
+                ? "クリックでサポーター選択画面へ"
+                : "サポーターURLを作れないためIDコピーになります",
+              onClick: () => (supporterMode ? openSupporter(raid) : copyId(raid.raid_id, raid.id)),
+            };
+          })}
+        />
       </div>
     </div>
   );
