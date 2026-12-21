@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState, useRef, useCallback, useMemo } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
@@ -1166,7 +1167,17 @@ function GroupPageInner({
       <div className="max-w-3xl mx-auto space-y-4">
         <header className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-lg font-bold">GBF Raid ID Relay</h1>
+            <Link
+              href="/"
+              className="text-xs sm:text-sm text-slate-300 hover:text-white hover:underline"
+            >
+              ← トップへ戻る
+            </Link>
+            <h1 className="text-lg font-bold">
+              <Link href="/" className="hover:underline">
+                GBF Raid ID Relay
+              </Link>
+            </h1>
             <div className="text-xl font-bold text-white mt-1">{titleLine}</div>
           </div>
 
