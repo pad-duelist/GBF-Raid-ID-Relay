@@ -584,9 +584,158 @@ async function learnQuestInfo(
   }
 }
 
+// ===== 「ID待ち」行の保存（pending_raids） =====
+// supabase/add_pending_raids.sql で作るテーブル。無い場合は配信のみで動く（後から開いた人には出ない）。
+const PENDING_TTL_MS = 10 * 60 * 1000; // 表示する期間（サイト側と同じ）
+const PENDING_PURGE_MS = 60 * 60 * 1000; // これより古い行は削除
+let pendingTableMissingAt = 0;
+
+function pendingTableEnabled(): boolean {
+  return Date.now() - pendingTableMissingAt > SUPPORTER_COLS_RECHECK_MS;
+}
+
+function isMissingTableError(error: any): boolean {
+  const code = String(error?.code ?? "");
+  const msg = String(error?.message ?? "");
+  return code === "PGRST205" || code === "42P01" || /could not find the table/i.test(msg);
+}
+
+function notePendingError(where: string, error: any) {
+  if (isMissingTableError(error)) {
+    if (pendingTableEnabled()) {
+      console.warn("[pending_raids] table missing; run supabase/add_pending_raids.sql");
+    }
+    pendingTableMissingAt = Date.now();
+    return;
+  }
+  console.warn(`[pending_raids] ${where} failed:`, error?.message ?? error);
+}
+
+async function savePending(row: Record<string, any>): Promise<void> {
+  if (!pendingTableEnabled()) return;
+  try {
+    const purgeBefore = new Date(Date.now() - PENDING_PURGE_MS).toISOString();
+    const [ins, purge] = await Promise.all([
+      // 先に入れた人の行を残す（同じレイドを複数人がサポーター画面で開いた場合）
+      sb.from("pending_raids").upsert(row, {
+        onConflict: "group_id,raid_internal_id",
+        ignoreDuplicates: true,
+      }),
+      sb.from("pending_raids").delete().lt("created_at", purgeBefore),
+    ]);
+    if (ins.error) notePendingError("save", ins.error);
+    else if (purge.error) notePendingError("purge", purge.error);
+  } catch (e) {
+    console.warn("[pending_raids] save error:", e);
+  }
+}
+
+// 参戦（正式な行）・抑制で消す。消した件数を返す
+async function deletePending(groupUuid: string, raidInternalId: string | null): Promise<number> {
+  if (!raidInternalId || !pendingTableEnabled()) return 0;
+  try {
+    const { data, error } = await sb
+      .from("pending_raids")
+      .delete()
+      .eq("group_id", groupUuid)
+      .eq("raid_internal_id", raidInternalId)
+      .select("raid_internal_id");
+    if (error) {
+      notePendingError("delete", error);
+      return 0;
+    }
+    return Array.isArray(data) ? data.length : 0;
+  } catch (e) {
+    console.warn("[pending_raids] delete error:", e);
+    return 0;
+  }
+}
+
+// GET 用：表示期間内の「ID待ち」行（サイトの行と同じ形にする）
+async function listPending(opts: {
+  groupUuid: string;
+  excludeUserId: string | null;
+  bossName: string | null;
+}): Promise<any[]> {
+  if (!pendingTableEnabled()) return [];
+  try {
+    const since = new Date(Date.now() - PENDING_TTL_MS).toISOString();
+    let q = sb
+      .from("pending_raids")
+      .select("*")
+      .eq("group_id", opts.groupUuid)
+      .gte("created_at", since)
+      .order("created_at", { ascending: false })
+      .limit(50);
+    if (opts.excludeUserId) q = q.not("sender_user_id", "eq", opts.excludeUserId);
+    if (opts.bossName) q = q.eq("boss_name", opts.bossName);
+    const { data, error } = await q;
+    if (error) {
+      notePendingError("list", error);
+      return [];
+    }
+    return (data ?? []).map((p: any) => pendingRowToRaid(p));
+  } catch (e) {
+    console.warn("[pending_raids] list error:", e);
+    return [];
+  }
+}
+
+function pendingRowToRaid(p: any) {
+  return {
+    id: `pre:${p.group_id}:${p.raid_internal_id}`,
+    pending: true,
+    group_id: p.group_id,
+    raid_id: null,
+    boss_name: p.boss_name ?? null,
+    battle_name: null,
+    hp_value: null,
+    hp_percent: p.hp_percent ?? null,
+    member_current: p.member_current ?? null,
+    member_max: p.member_max ?? null,
+    user_name: p.user_name ?? null,
+    created_at: p.created_at,
+    sender_user_id: p.sender_user_id ?? null,
+    raid_internal_id: p.raid_internal_id,
+    quest_id: p.quest_id ?? null,
+    supporter_suffix: p.supporter_suffix ?? null,
+  };
+}
+
+// クエストIDからボス名を引く（記録テーブル → 過去の参戦行の順）
+async function resolveBossNameForQuest(
+  questId: string,
+  quest: QuestInfo | null
+): Promise<string | null> {
+  if (quest?.boss_name) return String(quest.boss_name);
+  if (!supporterColsEnabled()) return null;
+  try {
+    const { data } = await sb
+      .from("raids")
+      .select("boss_name")
+      .eq("quest_id", questId)
+      .not("boss_name", "is", null)
+      .order("created_at", { ascending: false })
+      .limit(1);
+    const name = data?.[0]?.boss_name ? String(data[0].boss_name) : null;
+    // 記録テーブルにも入れておく（テーブルがあれば次回から速い）
+    if (name) await learnQuestInfo(questId, null, name);
+    return name;
+  } catch {
+    return null;
+  }
+}
+
 // 早期送信を打ち消す（参戦時に抑制・ブロックされた場合）
-async function retractEarly(groupUuid: string, raidInternalId: string | null) {
+// 保存済みの「ID待ち」行を消し、表示中のサイトにも取り消しを配信する
+async function retractEarly(
+  groupUuid: string,
+  raidInternalId: string | null,
+  earlySent: boolean
+) {
   if (!raidInternalId) return;
+  const deleted = await deletePending(groupUuid, raidInternalId);
+  if (deleted === 0 && !earlySent) return;
   await broadcastRaid(
     realtimeChannelNameForGroup(groupUuid),
     { raid_internal_id: raidInternalId },
@@ -613,7 +762,7 @@ async function isSuppressedByMemberRule(
   return shouldSuppressByMembers(curNum, maxNum);
 }
 
-// ===== サポーター選択画面に入った時点の送信（DBには保存せず、配信のみ） =====
+// ===== サポーター選択画面に入った時点の送信（「ID待ち」行として保存・配信） =====
 async function handleEarlyPost(opts: {
   body: any;
   matchedGroupId: string;
@@ -629,9 +778,14 @@ async function handleEarlyPost(opts: {
   }
 
   const quest = await getQuestInfo(questId);
-  const bossName = quest?.boss_name ? String(quest.boss_name) : null;
 
-  // 一度も参戦記録が無いクエストはボス名が分からないので流さない（参戦時に学習される）
+  // ボス名：記録 → 過去の参戦行 → サポーター画面のクエスト名（初めてのクエスト）
+  // クエスト名はボス名と違うことがあるので、学習には使わない（参戦時に正しいボス名で学習される）
+  let bossName = await resolveBossNameForQuest(questId, quest);
+  if (!bossName) {
+    const raidName = typeof body.raidName === "string" ? body.raidName.trim().slice(0, 100) : "";
+    bossName = raidName ? (await mapNormalize(raidName)) ?? raidName : null;
+  }
   if (!bossName) {
     return NextResponse.json({ ok: true, skipped: "unknown_quest" }, { status: 200 });
   }
@@ -653,7 +807,7 @@ async function handleEarlyPost(opts: {
   const sentSuffix = supporterSuffixOrNull(body.supporterSuffix ?? body.supporter_suffix);
   const suffix = sentSuffix ?? supporterSuffixOrNull(quest?.supporter_suffix);
 
-  // 末尾が新しいときだけ学習（ボス名は既にある）
+  // 末尾が新しいときだけ学習（ボス名は参戦時に学習）
   if (sentSuffix && sentSuffix !== quest?.supporter_suffix) {
     await learnQuestInfo(questId, sentSuffix, null);
   }
@@ -675,26 +829,30 @@ async function handleEarlyPost(opts: {
     } catch {}
   }
 
-  const payload = {
-    id: `pre:${matchedGroupId}:${raidInternalId}`,
-    pending: true,
+  const createdAt = new Date().toISOString();
+  const pendingRow = {
     group_id: matchedGroupId,
-    raid_id: null,
+    raid_internal_id: raidInternalId,
+    quest_id: questId,
+    supporter_suffix: suffix,
     boss_name: bossName,
-    battle_name: null,
-    hp_value: null,
     hp_percent: hpPercent,
     member_current: memberCurrent,
     member_max: memberMax,
     user_name: userName ?? null,
-    created_at: toJstIsoString(new Date().toISOString()),
     sender_user_id: senderUserId,
-    raid_internal_id: raidInternalId,
-    quest_id: questId,
-    supporter_suffix: suffix,
+    created_at: createdAt,
   };
 
-  await broadcastRaid(realtimeChannelNameForGroup(matchedGroupId), payload);
+  const payload = {
+    ...pendingRowToRaid(pendingRow),
+    created_at: toJstIsoString(createdAt),
+  };
+
+  await Promise.all([
+    savePending(pendingRow),
+    broadcastRaid(realtimeChannelNameForGroup(matchedGroupId), payload),
+  ]);
   return NextResponse.json({ ok: true, early: true }, { status: 200 });
 }
 
@@ -780,6 +938,15 @@ export async function GET(req: NextRequest) {
       return query;
     };
 
+    // 「ID待ち」行（最新一覧のときだけ。期間指定の集計には含めない）
+    const pendingPromise: Promise<any[]> = range
+      ? Promise.resolve([])
+      : listPending({
+          groupUuid: matchedGroupId,
+          excludeUserId: excludeUserId || null,
+          bossName: normalizedBossNameParam,
+        });
+
     const withSupporter = supporterColsEnabled();
     let { data, error } = await runQuery(withSupporter);
 
@@ -831,7 +998,21 @@ const filtered = (data ?? []).filter((r: any) => {
   return !shouldSuppressByMembers(cur, max);
 });
 
-const named = await applyDisplayNames(sb, filtered as any[]);
+// 「ID待ち」行を混ぜる（正式な行が既にあるレイドは除く）
+const postedInternalIds = new Set(
+  filtered.map((r: any) => r?.raid_internal_id).filter((v: any) => !!v)
+);
+const pendingRows = (await pendingPromise).filter(
+  (p: any) => !postedInternalIds.has(p.raid_internal_id)
+);
+const merged =
+  pendingRows.length === 0
+    ? filtered
+    : [...pendingRows, ...filtered].sort(
+        (a: any, b: any) => Date.parse(b.created_at) - Date.parse(a.created_at)
+      );
+
+const named = await applyDisplayNames(sb, merged as any[]);
 const rows = named.map((r: any) => ({
       ...r,
       created_at: toJstIsoString(r?.created_at),
@@ -928,10 +1109,9 @@ async function handlePost(req: NextRequest): Promise<NextResponse> {
       return await handleEarlyPost({ body, matchedGroupId, userName, senderUserId });
     }
 
-    // 早期送信済みなら、抑制・ブロック時に打ち消し配信する
-    const earlyInternalId = body.earlySent
-      ? digitsOrNull(body.raidInternalId ?? body.raid_internal_id)
-      : null;
+    // 抑制・ブロック時は、このレイドの「ID待ち」行を消す（早期送信済みなら打ち消しも配信）
+    const earlyInternalId = digitsOrNull(body.raidInternalId ?? body.raid_internal_id);
+    const earlySent = !!body.earlySent;
 
     // ★group_name の保存値（固定仕様に合わせ、サーバー側で勝手に変えない）
     const groupNameForRow =
@@ -947,7 +1127,7 @@ async function handlePost(req: NextRequest): Promise<NextResponse> {
     const bossBlocked = await isBossBlocked(bossName);
     const battleBlocked = await isBossBlocked(battleName);
     if (bossBlocked || battleBlocked) {
-      await retractEarly(matchedGroupId, earlyInternalId);
+      await retractEarly(matchedGroupId, earlyInternalId, earlySent);
       return NextResponse.json({ ok: true, blocked: true }, { status: 200 });
     }
 
@@ -970,12 +1150,12 @@ async function handlePost(req: NextRequest): Promise<NextResponse> {
       if (overrideMax && Number.isFinite(overrideMax)) {
         const omax = Math.trunc(Number(overrideMax));
         if (!(curNum >= 1 && curNum <= omax) || (omax === 6 && curNum === 6)) {
-          await retractEarly(matchedGroupId, earlyInternalId);
+          await retractEarly(matchedGroupId, earlyInternalId, earlySent);
           return NextResponse.json({ ok: true, suppressed: true }, { status: 200 });
         }
       } else {
         if (shouldSuppressByMembers(curNum, maxNum)) {
-          await retractEarly(matchedGroupId, earlyInternalId);
+          await retractEarly(matchedGroupId, earlyInternalId, earlySent);
           return NextResponse.json({ ok: true, suppressed: true }, { status: 200 });
         }
       }
@@ -1002,7 +1182,7 @@ if (
   !Number.isNaN(hpValueNum) &&
   hpValueNum <= ultBahaThreshold
 ) {
-  await retractEarly(matchedGroupId, earlyInternalId);
+  await retractEarly(matchedGroupId, earlyInternalId, earlySent);
   return NextResponse.json({ ok: true, suppressed: true }, { status: 200 });
 }
 
@@ -1072,7 +1252,8 @@ if (
 
     const channelName = realtimeChannelNameForGroup(matchedGroupId);
     await broadcastRaid(channelName, payload);
-    await learnPromise;
+    // 正式な行が入ったので「ID待ち」行は不要（表示中のサイトは raid_internal_id で置き換え済み）
+    await Promise.all([learnPromise, deletePending(matchedGroupId, supporterRow.raid_internal_id)]);
 
     return NextResponse.json({ ok: true }, { status: 200 });
   } catch (e) {
