@@ -1182,40 +1182,37 @@ function GroupPageInner({
   return (
     <div className="min-h-screen bg-slate-900 text-slate-50 p-4">
       <div className="max-w-3xl mx-auto space-y-4">
-        <header className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className={`relative ${settingsCollapsed ? "h-4" : ""}`}>
+        <button
+          type="button"
+          onClick={toggleSettingsCollapsed}
+          aria-expanded={!settingsCollapsed}
+          title={settingsCollapsed ? "設定を表示" : "設定を隠す"}
+          className="absolute top-0 right-0 z-10 bg-slate-700/80 hover:bg-slate-600 text-slate-200 text-[10px] leading-none px-1.5 py-0.5 rounded whitespace-nowrap"
+        >
+          {settingsCollapsed ? "▼ 表示" : "▲ 隠す"}
+        </button>
+        <header
+          className={`${
+            settingsCollapsed ? "hidden" : "flex"
+          } flex-col gap-2 pt-4 sm:flex-row sm:items-center sm:justify-between`}
+        >
           <div>
-            {!settingsCollapsed && (
-              <>
-                <Link
-                  href="/"
-                  className="text-xs sm:text-sm text-slate-300 hover:text-white hover:underline"
-                >
-                  ← トップへ戻る
-                </Link>
-                <h1 className="text-lg font-bold">
-                  <Link href="/" className="hover:underline">
-                    GBF Raid ID Relay
-                  </Link>
-                </h1>
-              </>
-            )}
-            <div className={`flex items-center gap-2 ${settingsCollapsed ? "" : "mt-1"}`}>
-              {!settingsCollapsed && (
-                <div className="text-xl font-bold text-white">{titleLine}</div>
-              )}
-              <button
-                type="button"
-                onClick={toggleSettingsCollapsed}
-                aria-expanded={!settingsCollapsed}
-                title={settingsCollapsed ? "設定を表示" : "設定を隠す"}
-                className="bg-slate-700 hover:bg-slate-600 text-xs px-2 py-1 rounded whitespace-nowrap"
-              >
-                {settingsCollapsed ? "▼ 設定を表示" : "▲ 設定を隠す"}
-              </button>
-            </div>
+            <Link
+              href="/"
+              className="text-xs sm:text-sm text-slate-300 hover:text-white hover:underline"
+            >
+              ← トップへ戻る
+            </Link>
+            <h1 className="text-lg font-bold">
+              <Link href="/" className="hover:underline">
+                GBF Raid ID Relay
+              </Link>
+            </h1>
+            <div className="text-xl font-bold text-white mt-1">{titleLine}</div>
           </div>
 
-          <div className={`${settingsCollapsed ? "hidden" : "flex"} flex-col gap-2 sm:items-end`}>
+          <div className="flex flex-col gap-2 sm:items-end">
             <div className="flex items-stretch gap-2">
               <div className="flex flex-col">
                 <label className="text-xs sm:text-sm text-slate-300 mb-1">マルチ絞り込み</label>
@@ -1347,6 +1344,7 @@ function GroupPageInner({
             </div>
           </div>
         </header>
+        </div>
 
         {copyMessage && <div className="text-sm text-emerald-300">{copyMessage}</div>}
 
