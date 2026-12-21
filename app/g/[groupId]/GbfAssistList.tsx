@@ -28,6 +28,8 @@ export type AssistCardItem = {
 
 type Props = {
   tabMode: AssistTabMode;
+  // false のときは「サポーター遷移」タブを出さない（一時停止用）
+  supporterEnabled?: boolean;
   onTabChange: (mode: AssistTabMode) => void;
   onRefresh: () => void;
   refreshing?: boolean;
@@ -43,6 +45,7 @@ const TABS: ReadonlyArray<readonly [AssistTabMode, string]> = [
 
 export default function GbfAssistList({
   tabMode,
+  supporterEnabled = true,
   onTabChange,
   onRefresh,
   refreshing,
@@ -53,7 +56,7 @@ export default function GbfAssistList({
   return (
     <div className="gbf-assist">
       <div className="prt-2tabs" role="tablist" aria-label="クリック時の動作">
-        {TABS.map(([mode, label]) => (
+        {TABS.filter(([mode]) => supporterEnabled || mode !== "supporter").map(([mode, label]) => (
           <button
             key={mode}
             type="button"

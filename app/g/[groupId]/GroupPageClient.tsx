@@ -52,6 +52,8 @@ const COPIED_IDS_KEY = "gbf-copied-raid-ids";
 // クリック時の動作：IDコピー（従来） / サポーター石選択画面へ遷移
 type ClickMode = "copy" | "supporter";
 const CLICK_MODE_KEY = "gbf-raid-click-mode";
+// サポーター遷移は参戦時にエラーが出るため一時停止中。true に戻せば再開する
+const SUPPORTER_MODE_ENABLED = false;
 // クエストIDごとのURL末尾（1/5/0/7 など）を覚えておくキャッシュ
 const SUPPORTER_SUFFIX_CACHE_KEY = "gbf-supporter-suffix-by-quest";
 const GBF_SUPPORTER_BASE_URL = "https://game.granbluefantasy.jp/#quest/supporter_raid";
@@ -289,6 +291,7 @@ function GroupPageInner({
   }, [battleMappingMap]);
 
   const prevAllIdsRef = useRef<Set<string>>(new Set());
+  const prevSoundClickModeRef = useRef<ClickMode | null>(null);
 
   const lastActiveCopiedRaidInternalIdRef = useRef<string | null>(null);
   const filteredRaidsRef = useRef<RaidRow[]>([]);
@@ -632,7 +635,9 @@ function GroupPageInner({
     if (savedAutoCopy !== null) setAutoCopyEnabled(savedAutoCopy === "true");
 
     const savedClickMode = window.localStorage.getItem(CLICK_MODE_KEY);
-    if (savedClickMode === "copy" || savedClickMode === "supporter") setClickMode(savedClickMode);
+    if (savedClickMode === "copy" || (SUPPORTER_MODE_ENABLED && savedClickMode === "supporter")) {
+      setClickMode(savedClickMode);
+    }
 
     try {
       const rawSuffix = window.localStorage.getItem(SUPPORTER_SUFFIX_CACHE_KEY);
@@ -1037,18 +1042,28 @@ function GroupPageInner({
     };
   }, [addToCopied, canAttemptAutoClipboard, getDisplayName, markUserGesture]);
 
-  useEffect(() => {
-    if (!raids) return;
+  // IDコピーモードでは「ID待ち」行を出さない（コピーできるIDが無いため）。サポーター遷移モードでは表示する
+  const visibleRaids = useMemo(
+    () => (clickMode === "copy" ? raids.filter((r) => !r.pending) : raids),
+    [raids, clickMode]
+  );
 
-    const currentIdsSet = new Set(raids.map(raidKey));
+  useEffect(() => {
+    if (!visibleRaids) return;
+
+    const currentIdsSet = new Set(visibleRaids.map(raidKey));
     const prev = prevAllIdsRef.current;
 
-    if (prev.size === 0) {
+    // モード切替で表示行が増減したときは鳴らさない
+    const modeChanged = prevSoundClickModeRef.current !== clickMode;
+    prevSoundClickModeRef.current = clickMode;
+
+    if (prev.size === 0 || modeChanged) {
       prevAllIdsRef.current = currentIdsSet;
       return;
     }
 
-    const newIds = raids.filter((r) => !prev.has(raidKey(r)));
+    const newIds = visibleRaids.filter((r) => !prev.has(raidKey(r)));
     prevAllIdsRef.current = currentIdsSet;
 
     if (newIds.length === 0) return;
@@ -1062,9 +1077,9 @@ function GroupPageInner({
     });
 
     if (hasMatch) playNotifySound();
-  }, [raids, bossFilter, seriesFilter, memberMaxFilter, playNotifySound, getDisplayName]);
+  }, [visibleRaids, clickMode, bossFilter, seriesFilter, memberMaxFilter, playNotifySound, getDisplayName]);
 
-  const filteredRaids = raids.filter((raid) => {
+  const filteredRaids = visibleRaids.filter((raid) => {
     const matchBoss = bossFilter ? getDisplayName(raid) === bossFilter : true;
     const raidSeries = (raid.series ?? "").toString().trim();
     const matchSeries = seriesFilter ? raidSeries === seriesFilter : true;
@@ -1350,8 +1365,10 @@ function GroupPageInner({
 
         <GbfAssistList
           tabMode={clickMode}
+          supporterEnabled={SUPPORTER_MODE_ENABLED}
           onTabChange={(mode) => {
             markUserGesture();
+            if (mode === "supporter" && !SUPPORTER_MODE_ENABLED) return;
             setClickMode(mode);
           }}
           onRefresh={() => {
