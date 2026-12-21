@@ -1,8 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabaseClient";
+import manifest from "@/extension/manifest.json";
+import DownloadButton from "../extension/DownloadButton";
+import InstallSteps, { EXTENSION_ZIP_PATH } from "../extension/InstallSteps";
+
+// 導入方法を閉じたかどうか（localStorage）
+const GUIDE_HIDDEN_KEY = "setupGuideHidden";
 
 type GroupInfo = {
   id: string;
@@ -29,6 +35,24 @@ export default function ExtensionUserIdPage() {
   const [nameLoading, setNameLoading] = useState<boolean>(false);
   const [nameSaving, setNameSaving] = useState<boolean>(false);
   const [nameMessage, setNameMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // 導入方法の表示/非表示
+  const [guideOpen, setGuideOpen] = useState<boolean>(true);
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(GUIDE_HIDDEN_KEY) === "1") setGuideOpen(false);
+    } catch {}
+  }, []);
+  const toggleGuide = () => {
+    setGuideOpen((prev) => {
+      const next = !prev;
+      try {
+        if (next) localStorage.removeItem(GUIDE_HIDDEN_KEY);
+        else localStorage.setItem(GUIDE_HIDDEN_KEY, "1");
+      } catch {}
+      return next;
+    });
+  };
 
   // ★ owner判定（groups から判定できるので追加問い合わせ不要）
   const isOwner = useMemo(
@@ -107,34 +131,46 @@ export default function ExtensionUserIdPage() {
     return token ? { Authorization: `Bearer ${token}` } : null;
   };
 
-  // 表示名取得
+  // 入力欄を編集中か（編集中はサーバーの値で上書きしない）
+  const nameDirtyRef = useRef(false);
+
+  // 表示名をサーバーから読み直す
+  const loadDisplayName = async (opts: { initial?: boolean } = {}) => {
+    if (opts.initial) setNameLoading(true);
+    try {
+      const headers = await authHeaders();
+      if (!headers) return;
+      const res = await fetch("/api/profile/display-name", { headers, cache: "no-store" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "表示名の取得に失敗しました。");
+      const saved: string | null = data.displayName ?? null;
+      setSavedDisplayName(saved);
+      if (!nameDirtyRef.current) {
+        setDisplayName(saved ?? data.suggestedName ?? "");
+      }
+      if (typeof data.maxLength === "number") setNameMaxLength(data.maxLength);
+      if (data.supported === false) {
+        setNameMessage({ ok: false, text: "サーバー側の準備ができていないため、まだ保存できません。" });
+      } else {
+        // 以前の「準備ができていない」表示が残らないようにする
+        setNameMessage((m) => (m && !m.ok ? null : m));
+      }
+    } catch (e: any) {
+      if (opts.initial) setNameMessage({ ok: false, text: e.message ?? "表示名の取得に失敗しました。" });
+    } finally {
+      if (opts.initial) setNameLoading(false);
+    }
+  };
+
+  // 表示名取得（初回 + タブに戻ってきたとき）
   useEffect(() => {
     if (!userId) return;
-    let cancelled = false;
-    (async () => {
-      setNameLoading(true);
-      try {
-        const headers = await authHeaders();
-        if (!headers) return;
-        const res = await fetch("/api/profile/display-name", { headers, cache: "no-store" });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || "表示名の取得に失敗しました。");
-        if (cancelled) return;
-        setSavedDisplayName(data.displayName ?? null);
-        setDisplayName(data.displayName ?? data.suggestedName ?? "");
-        if (typeof data.maxLength === "number") setNameMaxLength(data.maxLength);
-        if (data.supported === false) {
-          setNameMessage({ ok: false, text: "サーバー側の準備ができていないため、まだ保存できません。" });
-        }
-      } catch (e: any) {
-        if (!cancelled) setNameMessage({ ok: false, text: e.message ?? "表示名の取得に失敗しました。" });
-      } finally {
-        if (!cancelled) setNameLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
+    void loadDisplayName({ initial: true });
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void loadDisplayName();
     };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
 
@@ -156,8 +192,11 @@ export default function ExtensionUserIdPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "保存に失敗しました。");
-      setSavedDisplayName(data.displayName ?? name);
-      setDisplayName(data.displayName ?? name);
+      // 保存できた名前を入力欄に残す
+      const savedName = data.displayName ?? name;
+      nameDirtyRef.current = false;
+      setSavedDisplayName(savedName);
+      setDisplayName(savedName);
       setNameMessage({ ok: true, text: "保存しました。" });
     } catch (e: any) {
       setNameMessage({ ok: false, text: e.message ?? "保存に失敗しました。" });
@@ -210,24 +249,81 @@ export default function ExtensionUserIdPage() {
         </button>
       </div>
 
+      {!userError && userId && (
+        <section className="rounded border border-blue-500/40 bg-blue-500/5 px-4 py-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold text-white">導入方法</h2>
+            <button
+              type="button"
+              onClick={toggleGuide}
+              className="rounded border border-gray-500 px-2 py-0.5 text-xs text-gray-200 hover:bg-gray-700"
+            >
+              {guideOpen ? "閉じる" : "開く"}
+            </button>
+          </div>
+
+          {guideOpen && (
+            <ol className="mt-3 space-y-5">
+              <li>
+                <div className="flex items-center gap-2 font-semibold text-gray-100">
+                  <span>1. 表示名を保存する</span>
+                  {!nameLoading &&
+                    (savedDisplayName ? (
+                      <span className="rounded bg-emerald-600/30 px-1.5 py-0.5 text-[11px] text-emerald-200">
+                        保存済み
+                      </span>
+                    ) : (
+                      <span className="rounded bg-yellow-600/30 px-1.5 py-0.5 text-[11px] text-yellow-200">
+                        未設定
+                      </span>
+                    ))}
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-gray-300">
+                  救援一覧やランキングに表示される名前です。
+                  <a href="#display-name" className="mx-1 underline text-blue-300 hover:text-blue-200">
+                    下の「表示名」
+                  </a>
+                  に入力して「保存」を押してください。
+                </p>
+              </li>
+
+              <li>
+                <div className="font-semibold text-gray-100">2. 拡張機能をダウンロードする</div>
+                <div className="mt-2">
+                  <DownloadButton zipPath={EXTENSION_ZIP_PATH} version={manifest.version} />
+                </div>
+              </li>
+
+              <li>
+                <div className="font-semibold text-gray-100">3. 拡張機能をChromeに入れる</div>
+                <div className="mt-2">
+                  <InstallSteps />
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-gray-400">
+                  ここでダウンロードしたzipにはユーザーIDと所属グループが入っているので、オプション画面での設定は不要です。
+                  更新するときは新しいzipを同じフォルダに上書きし、
+                  <code className="mx-1 rounded bg-gray-800 px-1">chrome://extensions</code>
+                  で再読み込みボタンを押してください。
+                </p>
+              </li>
+
+              <li>
+                <div className="font-semibold text-gray-100">4. 完了</div>
+                <p className="mt-1 text-xs leading-relaxed text-gray-300">
+                  グラブルで救援を出すと、参戦IDが自動で送信されます。下の「所属グループへのリンク」から救援一覧を開けます。
+                </p>
+              </li>
+            </ol>
+          )}
+        </section>
+      )}
+
       <section>
         <p className="mb-4 text-sm text-gray-300">
           下記のユーザーIDを
           <strong>Chrome拡張のオプション画面</strong>
           に貼り付けることで、拡張機能から送信されたIDと、あなたのアカウントが紐づきます。
         </p>
-
-        <div className="mb-4 flex items-center justify-between rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm">
-          <div className="text-xs text-gray-300">
-            拡張機能をまだ入れていない・更新したい場合
-          </div>
-          <a
-            href="/extension"
-            className="rounded bg-blue-600 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
-          >
-            拡張機能のダウンロードへ
-          </a>
-        </div>
 
         {userError && (
           <p className="text-sm text-red-400">
@@ -272,7 +368,7 @@ export default function ExtensionUserIdPage() {
       </section>
 
       {!userError && userId && (
-        <section>
+        <section id="display-name" className="scroll-mt-4">
           <h2 className="mb-2 text-lg font-semibold text-white">表示名</h2>
           <p className="mb-3 text-sm text-gray-300">
             救援一覧やランキングで、あなたの投稿に表示される名前です。変更すると過去の投稿の表示にも反映されます。
@@ -286,6 +382,7 @@ export default function ExtensionUserIdPage() {
               disabled={nameLoading}
               placeholder={nameLoading ? "読み込み中…" : "表示名"}
               onChange={(e) => {
+                nameDirtyRef.current = true;
                 setDisplayName(e.target.value);
                 setNameMessage(null);
               }}
