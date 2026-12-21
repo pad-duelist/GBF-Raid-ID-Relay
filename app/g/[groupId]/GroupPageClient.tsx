@@ -1184,19 +1184,25 @@ function GroupPageInner({
       <div className="max-w-3xl mx-auto space-y-4">
         <header className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <Link
-              href="/"
-              className="text-xs sm:text-sm text-slate-300 hover:text-white hover:underline"
-            >
-              ← トップへ戻る
-            </Link>
-            <h1 className="text-lg font-bold">
-              <Link href="/" className="hover:underline">
-                GBF Raid ID Relay
-              </Link>
-            </h1>
-            <div className="flex items-center gap-2 mt-1">
-              <div className="text-xl font-bold text-white">{titleLine}</div>
+            {!settingsCollapsed && (
+              <>
+                <Link
+                  href="/"
+                  className="text-xs sm:text-sm text-slate-300 hover:text-white hover:underline"
+                >
+                  ← トップへ戻る
+                </Link>
+                <h1 className="text-lg font-bold">
+                  <Link href="/" className="hover:underline">
+                    GBF Raid ID Relay
+                  </Link>
+                </h1>
+              </>
+            )}
+            <div className={`flex items-center gap-2 ${settingsCollapsed ? "" : "mt-1"}`}>
+              {!settingsCollapsed && (
+                <div className="text-xl font-bold text-white">{titleLine}</div>
+              )}
               <button
                 type="button"
                 onClick={toggleSettingsCollapsed}
