@@ -6,7 +6,6 @@ const DEFAULT_CFG = {
   apiBaseUrl: "https://gbf-raid-id-relay.vercel.app",
   groupIds: [],
   groupId: "",
-  userName: "",
   userId: "",
 };
 let localCfg = null;
@@ -167,7 +166,6 @@ window.addEventListener("message", (ev) => {
   const cfg = localCfg || DEFAULT_CFG;
   const apiBaseUrl = cfg.apiBaseUrl || "https://gbf-raid-id-relay.vercel.app";
   const groups = resolveGroups(cfg);
-  const userName = cfg.userName || "extension-user";
   const senderUserId = (cfg.userId || "").trim() || null;
 
   const supporterInfo = resolveSupporterInfo(info);
@@ -183,7 +181,6 @@ window.addEventListener("message", (ev) => {
     battleName: null,
     hpPercent: info.hpPercent ?? null,
     hpValue: info.hpValue ?? null,
-    userName,
     senderUserId,
     memberCurrent: info.memberCurrent ?? null,
     memberMax: info.memberMax ?? null,

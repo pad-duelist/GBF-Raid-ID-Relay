@@ -23,7 +23,6 @@ function normalizeGroupIds(input) {
 document.addEventListener("DOMContentLoaded", () => {
   const apiBaseUrlInput = document.getElementById("apiBaseUrl");
   const groupIdsInput = document.getElementById("groupIds");
-  const userNameInput = document.getElementById("userName");
   const userIdInput = document.getElementById("userId");
   const saveButton = document.getElementById("save");
   const status = document.getElementById("status");
@@ -35,7 +34,6 @@ document.addEventListener("DOMContentLoaded", () => {
       groupIds: [],
       // 旧: groupId（単体）
       groupId: "",
-      userName: "",
       userId: "",
     },
     (items) => {
@@ -48,7 +46,6 @@ document.addEventListener("DOMContentLoaded", () => {
           : normalizeGroupIds(items.groupId);
 
       groupIdsInput.value = list.join("\n");
-      userNameInput.value = items.userName || "";
       userIdInput.value = items.userId || "";
     }
   );
@@ -62,11 +59,10 @@ document.addEventListener("DOMContentLoaded", () => {
     // 後方互換: 旧キー groupId も一応埋める（先頭の1つ）
     const groupId = groupIds[0] || "";
 
-    const userName = userNameInput.value.trim();
     const userId = userIdInput.value.trim();
 
     chrome.storage.sync.set(
-      { apiBaseUrl, groupIds, groupId, userName, userId },
+      { apiBaseUrl, groupIds, groupId, userId },
       () => {
         status.textContent = "保存しました。";
         setTimeout(() => {

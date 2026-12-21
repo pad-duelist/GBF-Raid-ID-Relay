@@ -22,6 +22,14 @@ export default function ExtensionUserIdPage() {
   const [groupsLoading, setGroupsLoading] = useState<boolean>(false);
   const [groupsError, setGroupsError] = useState<string | null>(null);
 
+  // サイト上で表示される名前
+  const [displayName, setDisplayName] = useState<string>("");
+  const [savedDisplayName, setSavedDisplayName] = useState<string | null>(null);
+  const [nameMaxLength, setNameMaxLength] = useState<number>(32);
+  const [nameLoading, setNameLoading] = useState<boolean>(false);
+  const [nameSaving, setNameSaving] = useState<boolean>(false);
+  const [nameMessage, setNameMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
   // ★ owner判定（groups から判定できるので追加問い合わせ不要）
   const isOwner = useMemo(
     () => groups.some((g) => g.status === "owner"),
@@ -91,6 +99,72 @@ export default function ExtensionUserIdPage() {
 
     void fetchGroups();
   }, [userId]);
+
+  const authHeaders = async (): Promise<Record<string, string> | null> => {
+    if (!supabase) return null;
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : null;
+  };
+
+  // 表示名取得
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    (async () => {
+      setNameLoading(true);
+      try {
+        const headers = await authHeaders();
+        if (!headers) return;
+        const res = await fetch("/api/profile/display-name", { headers, cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "表示名の取得に失敗しました。");
+        if (cancelled) return;
+        setSavedDisplayName(data.displayName ?? null);
+        setDisplayName(data.displayName ?? data.suggestedName ?? "");
+        if (typeof data.maxLength === "number") setNameMaxLength(data.maxLength);
+        if (data.supported === false) {
+          setNameMessage({ ok: false, text: "サーバー側の準備ができていないため、まだ保存できません。" });
+        }
+      } catch (e: any) {
+        if (!cancelled) setNameMessage({ ok: false, text: e.message ?? "表示名の取得に失敗しました。" });
+      } finally {
+        if (!cancelled) setNameLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
+
+  const handleSaveName = async () => {
+    const name = displayName.trim();
+    if (!name) {
+      setNameMessage({ ok: false, text: "表示名を入力してください。" });
+      return;
+    }
+    setNameSaving(true);
+    setNameMessage(null);
+    try {
+      const headers = await authHeaders();
+      if (!headers) throw new Error("ログインが必要です。");
+      const res = await fetch("/api/profile/display-name", {
+        method: "PUT",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ displayName: name }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "保存に失敗しました。");
+      setSavedDisplayName(data.displayName ?? name);
+      setDisplayName(data.displayName ?? name);
+      setNameMessage({ ok: true, text: "保存しました。" });
+    } catch (e: any) {
+      setNameMessage({ ok: false, text: e.message ?? "保存に失敗しました。" });
+    } finally {
+      setNameSaving(false);
+    }
+  };
 
   const handleCopy = async () => {
     if (!userId) return;
@@ -196,6 +270,55 @@ export default function ExtensionUserIdPage() {
           </div>
         )}
       </section>
+
+      {!userError && userId && (
+        <section>
+          <h2 className="mb-2 text-lg font-semibold text-white">表示名</h2>
+          <p className="mb-3 text-sm text-gray-300">
+            救援一覧やランキングで、あなたの投稿に表示される名前です。変更すると過去の投稿の表示にも反映されます。
+          </p>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              className="flex-1 rounded border border-gray-600 bg-gray-900 px-2 py-1 text-sm text-gray-100"
+              value={displayName}
+              maxLength={nameMaxLength}
+              disabled={nameLoading}
+              placeholder={nameLoading ? "読み込み中…" : "表示名"}
+              onChange={(e) => {
+                setDisplayName(e.target.value);
+                setNameMessage(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) void handleSaveName();
+              }}
+            />
+            <button
+              type="button"
+              onClick={handleSaveName}
+              disabled={
+                nameLoading ||
+                nameSaving ||
+                !displayName.trim() ||
+                displayName.trim() === (savedDisplayName ?? "")
+              }
+              className="rounded bg-blue-600 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              {nameSaving ? "保存中…" : "保存"}
+            </button>
+          </div>
+          {!nameLoading && !savedDisplayName && (
+            <p className="mt-1 text-xs text-yellow-300">
+              まだ表示名が設定されていません（未設定の間は Discord の名前が使われます）。
+            </p>
+          )}
+          {nameMessage && (
+            <p className={`mt-1 text-xs ${nameMessage.ok ? "text-emerald-300" : "text-red-400"}`}>
+              {nameMessage.text}
+            </p>
+          )}
+        </section>
+      )}
 
       <section>
         <h2 className="mb-2 text-lg font-semibold text-white">所属グループへのリンク</h2>

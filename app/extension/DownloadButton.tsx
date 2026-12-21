@@ -9,7 +9,6 @@ const ZIP_TOP_DIR = "gbf-raid-id-relay-extension";
 type Preset = {
   userId: string;
   groupIds: string[];
-  userName: string;
 };
 
 type Props = {
@@ -56,12 +55,7 @@ export default function DownloadButton({ zipPath, version }: Props) {
           }
         } catch {}
 
-        const meta = (user.user_metadata ?? {}) as Record<string, any>;
-        const userName = String(
-          meta.custom_claims?.global_name ?? meta.full_name ?? meta.name ?? ""
-        ).trim();
-
-        if (!cancelled) setPreset({ userId: user.id, groupIds, userName });
+        if (!cancelled) setPreset({ userId: user.id, groupIds });
       } catch {
         // 未ログイン扱い
       } finally {
@@ -106,7 +100,7 @@ export default function DownloadButton({ zipPath, version }: Props) {
       zip.file(
         `${ZIP_TOP_DIR}/defaults.json`,
         JSON.stringify(
-          { userId: preset.userId, groupIds: preset.groupIds, userName: preset.userName },
+          { userId: preset.userId, groupIds: preset.groupIds },
           null,
           2
         )
@@ -148,7 +142,13 @@ export default function DownloadButton({ zipPath, version }: Props) {
                 ? `${preset.groupIds.join("、")}（所属グループすべて）`
                 : "所属グループなし（あとで手動入力）"}
             </li>
-            {preset.userName && <li>表示名：{preset.userName}</li>}
+            <li>
+              表示名：
+              <a href="/extension-token" className="underline text-emerald-200 hover:text-emerald-100">
+                サイトで設定
+              </a>
+              （拡張機能では設定しません）
+            </li>
           </ul>
           <div className="mt-1 text-emerald-200/80">
             このzipにはあなたのユーザーIDが入っています。他の人に渡さないでください。

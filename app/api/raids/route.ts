@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { getUserDamageOverrideMap } from "@/lib/userDamageOverrides";
 import { computeRangeUtc, type RankingPeriod } from "@/lib/rankingRange";
+import { applyDisplayNames, getDisplayNames } from "@/lib/displayNames";
 
 import crypto from "crypto";
 
@@ -616,7 +617,7 @@ async function isSuppressedByMemberRule(
 async function handleEarlyPost(opts: {
   body: any;
   matchedGroupId: string;
-  userName: any;
+  userName: string | null;
   senderUserId: string;
 }) {
   const { body, matchedGroupId, userName, senderUserId } = opts;
@@ -830,7 +831,8 @@ const filtered = (data ?? []).filter((r: any) => {
   return !shouldSuppressByMembers(cur, max);
 });
 
-const rows = filtered.map((r: any) => ({
+const named = await applyDisplayNames(sb, filtered as any[]);
+const rows = named.map((r: any) => ({
       ...r,
       created_at: toJstIsoString(r?.created_at),
     }));
@@ -887,7 +889,6 @@ async function handlePost(req: NextRequest): Promise<NextResponse> {
     const hpValue = body.hpValue ?? body.hp_value;
     const hpPercent = body.hpPercent ?? body.hp_percent;
 
-    const userName = body.userName ?? body.user_name;
     const senderUserId = body.senderUserId ?? body.sender_user_id;
 
     const memberCurrent = body.memberCurrent ?? body.member_current ?? null;
@@ -918,6 +919,10 @@ async function handlePost(req: NextRequest): Promise<NextResponse> {
     }
 
     const matchedGroupId = mem.matchedGroupId;
+
+    // 表示名はサイト側の設定（profiles）から決める。拡張機能から送られた名前は使わない
+    const userName =
+      (await getDisplayNames(sb, [String(senderUserId)])).get(String(senderUserId).trim()) ?? null;
 
     if (isEarly) {
       return await handleEarlyPost({ body, matchedGroupId, userName, senderUserId });

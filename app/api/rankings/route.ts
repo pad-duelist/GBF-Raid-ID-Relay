@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { applyDisplayNames } from "@/lib/displayNames";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -76,7 +77,7 @@ export async function GET(req: NextRequest) {
         groupId: groupParam || "",
         from: resolvedFrom,
         to: resolvedTo,
-        posters: posters ?? [],
+        posters: await applyDisplayNames(supabase as any, (posters ?? []) as any[]),
         battles: battles ?? [],
         generated_at: new Date().toISOString(),
       },

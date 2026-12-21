@@ -10,7 +10,6 @@ function getSyncConfigRaw() {
         apiBaseUrl: "https://gbf-raid-id-relay.vercel.app",
         groupIds: [],
         groupId: "",
-        userName: "",
         userId: "",
       },
       (items) => resolve(items || {})
@@ -72,7 +71,8 @@ function normalizeGroupIds(input) {
 }
 
 // --- 同梱の defaults.json から初期設定を入れる ---
-// サイトのDLページがzipに書き込む（userId / groupIds / userName）。
+// サイトのDLページがzipに書き込む（userId / groupIds）。
+// 表示名はサイト側で設定するので、拡張機能では扱わない。
 // 未設定の項目だけ埋めるので、設定済みの人が更新しても上書きしない。
 async function applyBundledDefaults() {
   try {
@@ -94,9 +94,6 @@ async function applyBundledDefaults() {
       patch.groupIds = groups;
       patch.groupId = groups[0]; // 旧キー互換
     }
-
-    const userName = String(d.userName ?? "").trim();
-    if (userName && !String(cur.userName ?? "").trim()) patch.userName = userName;
 
     if (Object.keys(patch).length === 0) return;
     chrome.storage.sync.set(patch, () => {
@@ -136,7 +133,6 @@ async function postRaidToApi(payload) {
     // 何も設定がなければ従来通り friends1
     if (!groupList || groupList.length === 0) groupList = ["friends1"];
 
-    const userName = payload.userName || cfg.userName || "extension-user";
     const senderUserId = (cfg.userId || "").trim() || null;
 
     // payload から参戦者数を取り出す（null でも送る）
@@ -155,7 +151,6 @@ async function postRaidToApi(payload) {
       battleName: payload.battleName || null,
       hpPercent: typeof payload.hpPercent === "number" ? payload.hpPercent : null,
       hpValue: typeof payload.hpValue === "number" ? payload.hpValue : null,
-      userName,
       senderUserId,
       // 参戦者数は両方のキーを入れて冗長に渡す（API側でどちらでも拾えるように）
       memberCurrent: typeof memberCurrent === "number" ? memberCurrent : null,
@@ -387,7 +382,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         memberCurrent: typeof p.memberCurrent === "number" ? p.memberCurrent : null,
         memberMax: typeof p.memberMax === "number" ? p.memberMax : null,
         raidName: p.raidName || null,
-        userName: cfg.userName || "extension-user",
         senderUserId,
       };
 
