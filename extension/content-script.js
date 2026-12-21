@@ -190,11 +190,22 @@ window.addEventListener("message", (ev) => {
 
   const endpoint = `${apiBaseUrl}/api/raids`;
   let allOk = true;
+  let needRetry = false;
   const sends = groups.map((groupId) =>
-    sendRaidDirect(endpoint, { groupId, ...baseBody }).catch(() => { allOk = false; })
+    sendRaidDirect(endpoint, { groupId, ...baseBody }).catch((e) => {
+      allOk = false;
+      // 4xx（グループ不存在・非メンバー等）はリトライしても同じ結果なので再送しない
+      const m = /^api_error:(\d+)$/.exec(String(e?.message || ""));
+      const status = m ? Number(m[1]) : 0;
+      if (!(status >= 400 && status < 500)) needRetry = true;
+    })
   );
 
   Promise.all(sends).then(() => {
+    if (!allOk && !needRetry) {
+      console.warn("[GBF Raid][cs] 送信先グループの設定を確認してください（存在しない／参加していないグループがあります）");
+      return;
+    }
     if (allOk) {
       // burst poll 重複防止通知
       try { chrome.runtime.sendMessage({ type: "GBF_MARK_SENT", raidId }); } catch (_) {}

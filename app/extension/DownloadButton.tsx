@@ -23,6 +23,8 @@ export default function DownloadButton({ zipPath, version }: Props) {
   const [preset, setPreset] = useState<Preset | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // グループ一覧の取得に失敗したか（所属なしと区別する）
+  const [groupsFailed, setGroupsFailed] = useState(false);
 
   // ログイン中なら、ユーザーIDと所属グループ（全部）を取得
   useEffect(() => {
@@ -38,6 +40,7 @@ export default function DownloadButton({ zipPath, version }: Props) {
         if (!user) return;
 
         let groupIds: string[] = [];
+        let failed = false;
         try {
           const res = await fetch("/api/profile/groups", {
             headers: { "X-User-Id": user.id },
@@ -52,10 +55,17 @@ export default function DownloadButton({ zipPath, version }: Props) {
                   .filter((s) => s.length > 0)
               )
             );
+          } else {
+            failed = true;
           }
-        } catch {}
+        } catch {
+          failed = true;
+        }
 
-        if (!cancelled) setPreset({ userId: user.id, groupIds });
+        if (!cancelled) {
+          setPreset({ userId: user.id, groupIds });
+          setGroupsFailed(failed);
+        }
       } catch {
         // 未ログイン扱い
       } finally {
@@ -79,7 +89,11 @@ export default function DownloadButton({ zipPath, version }: Props) {
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   };
 
+  // ログイン済みで、送信先グループが1つ以上あるときだけダウンロードできる
+  const canDownload = !!preset && preset.groupIds.length > 0;
+
   const handleDownload = async () => {
+    if (!canDownload || !preset) return;
     setError(null);
     setBusy(true);
     const filename = `gbf-raid-id-relay-extension-v${version}.zip`;
@@ -88,11 +102,6 @@ export default function DownloadButton({ zipPath, version }: Props) {
       const res = await fetch(zipPath, { cache: "no-store" });
       if (!res.ok) throw new Error(`zipの取得に失敗しました (${res.status})`);
       const base = await res.blob();
-
-      if (!preset) {
-        saveBlob(base, filename);
-        return;
-      }
 
       // ブラウザ内で defaults.json を差し込む（ユーザーIDはサーバーに送らない）
       const JSZip = (await import("jszip")).default;
@@ -121,7 +130,7 @@ export default function DownloadButton({ zipPath, version }: Props) {
         <button
           type="button"
           onClick={handleDownload}
-          disabled={busy || checking}
+          disabled={busy || checking || !canDownload}
           className="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
         >
           {busy ? "準備中…" : "拡張機能をダウンロード（zip）"}
@@ -131,16 +140,30 @@ export default function DownloadButton({ zipPath, version }: Props) {
 
       {checking ? (
         <p className="text-xs text-gray-400">ログイン状態を確認中…</p>
-      ) : preset ? (
+      ) : !preset ? (
+        <p className="text-xs text-yellow-300">
+          ダウンロードするには
+          <a href="/login" className="mx-1 underline text-blue-300 hover:text-blue-200">
+            ログイン
+          </a>
+          してください。ユーザーIDと所属グループを入れた状態のzipをダウンロードできます。
+        </p>
+      ) : groupsFailed ? (
+        <p className="text-xs text-red-400">
+          所属グループを確認できなかったため、ダウンロードできません。ページを再読み込みしてください。
+        </p>
+      ) : preset.groupIds.length === 0 ? (
+        <p className="text-xs text-yellow-300">
+          まだどのグループにも所属していないため、ダウンロードできません。
+          管理者にグループへの参加設定を依頼してから、このページを再読み込みしてください。
+        </p>
+      ) : (
         <div className="rounded border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs leading-relaxed text-emerald-100">
           <div className="font-semibold">あなた専用の設定を入れた状態でダウンロードします</div>
           <ul className="mt-1 list-disc pl-5 text-emerald-100/90">
             <li>ユーザーID：入力済み</li>
             <li>
-              送信先グループ：
-              {preset.groupIds.length > 0
-                ? `${preset.groupIds.join("、")}（所属グループすべて）`
-                : "所属グループなし（あとで手動入力）"}
+              送信先グループ：{preset.groupIds.join("、")}（所属グループすべて）
             </li>
             <li>
               表示名：
@@ -154,23 +177,10 @@ export default function DownloadButton({ zipPath, version }: Props) {
             このzipにはあなたのユーザーIDが入っています。他の人に渡さないでください。
           </div>
         </div>
-      ) : (
-        <p className="text-xs text-gray-400">
-          未ログインのため、設定が空のzipをダウンロードします。
-          <a href="/login" className="mx-1 underline text-blue-300 hover:text-blue-200">
-            ログイン
-          </a>
-          してからダウンロードすると、ユーザーIDとグループが入力済みになります。
-        </p>
       )}
 
       {error && (
-        <p className="text-xs text-red-400">
-          {error}{" "}
-          <a href={zipPath} download className="underline text-blue-300 hover:text-blue-200">
-            設定なしのzipを直接ダウンロード
-          </a>
-        </p>
+        <p className="text-xs text-red-400">{error}</p>
       )}
     </div>
   );
