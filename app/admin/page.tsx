@@ -5,7 +5,7 @@
 // 一覧は1つ (承認待ちが先頭)。「編集」で行を開き、グループをチェックして
 //   許可 = チェックしたグループに所属させる (外したグループからは外す)
 //   停止 = 全グループで banned (入れない・投稿できない)
-//   削除 = 全グループから外す (ログインアカウントは残り、承認待ちに戻る)
+//   削除 = ユーザーデータごと消す (auth ユーザー / プロフィール / トークン / 所属)
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
@@ -259,7 +259,7 @@ export default function AdminPage() {
             onClick={async () => {
               const r = await act(
                 { action: "remove", userId: a.userId },
-                `${label} を全グループから外します。\n(ログインアカウント自体は残り、承認待ちに戻ります) よろしいですか？`
+                `${label} をユーザーデータごと削除します。\nログイン情報・プロフィール・拡張機能トークン・全グループの所属が消え、元に戻せません。\n(救援投稿とランキングの記録は残ります。同じ Discord で再ログインすると承認待ちに並びます)\nよろしいですか？`
               );
               if (r) setEditing(null);
             }}
@@ -272,7 +272,7 @@ export default function AdminPage() {
         </div>
         <div className="mt-2 text-[11px] text-slate-400">
           許可: チェックしたグループに所属させ、外したグループからは外す / 停止: 全グループで停止 /
-          削除: 全グループから外す
+          削除: ユーザーデータごと消す
         </div>
       </div>
     );
@@ -448,7 +448,7 @@ export default function AdminPage() {
                 <br />
                 <b className="text-slate-200">停止</b>: どのグループにも入れず、投稿もできない (記録は残る)。
                 <br />
-                <b className="text-slate-200">削除</b>: 全グループから外す (ログインアカウント自体は残り、承認待ちに戻る)。
+                <b className="text-slate-200">削除</b>: ユーザーデータごと消す (ログイン情報・プロフィール・拡張機能トークン・所属)。元に戻せない。救援投稿とランキングの記録は残る。再ログインすると承認待ちに並ぶので、入れたくない人は停止にする。
               </div>
             </div>
           </>

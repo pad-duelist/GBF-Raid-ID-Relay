@@ -4,7 +4,7 @@
 //   GET  … 自分が owner のグループ、全登録ユーザーとその所属、先行許可の一覧
 //   POST … { action:"assign", userId, groupIds:[...] }  チェックしたグループに許可、外したグループからは外す
 //          { action:"block", userId }                   全グループで停止
-//          { action:"remove", userId }                  全グループから外す
+//          { action:"remove", userId }                  ユーザーをデータごと削除
 //          { action:"set", userId, groupId, status:"member"|"banned" }  1グループだけ許可 / 停止
 //          { action:"delete", userId, groupId }                          所属を外す
 //          { action:"preapprove", discordId, groupId }                   Discord ID で先に許可
@@ -115,11 +115,54 @@ export async function POST(req: NextRequest) {
 
   const action = String(body?.action ?? "");
 
+  // ── ユーザー削除 (データごと) ──
+  //   Supabase の auth ユーザーを消す。profiles / group_memberships / extension_tokens は
+  //   auth.users への ON DELETE CASCADE で一緒に消える。先行許可も Discord ID で消す。
+  //   救援投稿 (raids) とランキング集計は auth.users を参照しておらず、そのまま残る。
+  //   同じ Discord で再ログインすると、新しいユーザーとして承認待ちに並ぶ。
+  if (action === "remove") {
+    const userId = String(body?.userId ?? "");
+    if (!userId) return j({ ok: false, error: "bad_payload" }, 400);
+    if (userId === caller.userId) return j({ ok: false, error: "cannot_change_self" }, 400);
+
+    // 管理者や、自分が owner でないグループに所属している人は消せない
+    const { data: rows, error: rErr } = await supabase
+      .from("group_memberships")
+      .select("group_id,status")
+      .eq("user_id", userId);
+    if (rErr) return j({ ok: false, error: "db_error" }, 500);
+    for (const r of rows ?? []) {
+      if (r.status === "owner") return j({ ok: false, error: "cannot_change_owner" }, 400);
+      if (!caller.ownedGroupIds.includes(String(r.group_id)))
+        return j({ ok: false, error: "member_of_other_group" }, 403);
+    }
+    const { count: ownsGroup } = await supabase
+      .from("groups")
+      .select("id", { count: "exact", head: true })
+      .eq("owner_user_id", userId);
+    if (ownsGroup) return j({ ok: false, error: "cannot_change_owner" }, 400);
+
+    const { data: u, error: uErr } = await supabase.auth.admin.getUserById(userId);
+    if (uErr || !u?.user) return j({ ok: false, error: "user_not_found" }, 404);
+    const discordId = discordIdOf(u.user);
+
+    const { error: dErr } = await supabase.auth.admin.deleteUser(userId);
+    if (dErr) {
+      console.error("[admin/accounts remove]", dErr);
+      return j({ ok: false, error: "delete_failed" }, 500);
+    }
+    // CASCADE が無い環境でも残らないように念のため消す (既に消えていれば 0 件)
+    await supabase.from("group_memberships").delete().eq("user_id", userId);
+    await supabase.from("extension_tokens").delete().eq("user_id", userId);
+    await supabase.from("profiles").delete().eq("user_id", userId);
+    if (discordId) await supabase.from("discord_pre_approvals").delete().eq("discord_id", discordId);
+    return j({ ok: true });
+  }
+
   // ── アカウント単位の操作 (自分が owner の全グループに対して) ──
   //   assign: groupIds に入っているグループは member、入っていないグループからは外す
   //   block : 全グループで banned (所属が無いグループにも停止の行を作る)
-  //   remove: 全グループから外す (承認待ちに戻る)
-  if (action === "assign" || action === "block" || action === "remove") {
+  if (action === "assign" || action === "block") {
     const userId = String(body?.userId ?? "");
     if (!userId) return j({ ok: false, error: "bad_payload" }, 400);
     if (userId === caller.userId) return j({ ok: false, error: "cannot_change_self" }, 400);
