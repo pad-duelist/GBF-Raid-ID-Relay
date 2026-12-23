@@ -5,6 +5,8 @@ import { getUserDamageOverrideMap } from "@/lib/userDamageOverrides";
 import { getMasterRows } from "@/lib/masters";
 import { computeRangeUtc, type RankingPeriod } from "@/lib/rankingRange";
 import { applyDisplayNames, getDisplayNames } from "@/lib/displayNames";
+import { findMembershipMatchedGroupId } from "@/lib/groupMembership";
+import { relayIngest, type RelayEventType } from "@/lib/relay";
 
 import crypto from "crypto";
 
@@ -58,6 +60,22 @@ async function broadcastRaid(channelName: string, payload: any, event: string = 
   }
 }
 
+// 表示中の画面へ届ける。DO中継（lib/relay.ts）が設定されていれば、そちらを見ている画面にも流す
+// （旧バージョンの拡張機能からの投稿は、ここを通らないと中継側に届かない）。
+// 旧画面が残っていなければ RELAY_STOP_BROADCAST=1 で従来の Realtime 配信を止められる
+async function deliver(groupUuid: string, type: RelayEventType, row: any) {
+  await Promise.all([
+    process.env.RELAY_STOP_BROADCAST === "1"
+      ? null
+      : broadcastRaid(
+          realtimeChannelNameForGroup(groupUuid),
+          row,
+          type === "retract" ? "retract" : "raid"
+        ),
+    relayIngest(type, groupUuid, row),
+  ]);
+}
+
 // ===== created_at を日本時間(JST)のISO(+09:00)に差し替える（返却・配信用） =====
 function toJstIsoString(iso: string | null | undefined): string | null {
   if (!iso) return null;
@@ -89,94 +107,6 @@ function toJstIsoString(iso: string | null | undefined): string | null {
 // ===== 定数: 特殊ボスの判定 =====
 const ULT_BAHAMUT_NAME = "Lv200 アルティメットバハムート";
 const ULT_BAHAMUT_HP_THRESHOLD_DEFAULT = 70000000;
-
-// ===== groupId 解決（Apoklisi -> UUID） =====
-function isUuidLike(s: string) {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-    s
-  );
-}
-
-async function resolveGroupUuidCandidates(groupIdParam: string): Promise<string[]> {
-  const candidates = new Set<string>();
-
-  if (isUuidLike(groupIdParam)) {
-    candidates.add(groupIdParam);
-    return Array.from(candidates);
-  }
-
-  try {
-    const r = await sb.from("groups").select("id").eq("slug", groupIdParam).limit(10);
-    if (!r.error && r.data?.length) {
-      for (const row of r.data) {
-        const id = String(row?.id ?? "");
-        if (id && isUuidLike(id)) candidates.add(id);
-      }
-    }
-  } catch {}
-
-  try {
-    const r = await sb.from("groups").select("id").eq("name", groupIdParam).limit(10);
-    if (!r.error && r.data?.length) {
-      for (const row of r.data) {
-        const id = String(row?.id ?? "");
-        if (id && isUuidLike(id)) candidates.add(id);
-      }
-    }
-  } catch {}
-
-  try {
-    const r = await sb.from("groups").select("id").eq("group_name", groupIdParam).limit(10);
-    if (!r.error && r.data?.length) {
-      for (const row of r.data) {
-        const id = String(row?.id ?? "");
-        if (id && isUuidLike(id)) candidates.add(id);
-      }
-    }
-  } catch {}
-
-  return Array.from(candidates);
-}
-
-async function findMembershipMatchedGroupId(opts: {
-  groupIdParam: string;
-  userId: string;
-}): Promise<
-  | { ok: true; matchedGroupId: string; status: string | null }
-  | { ok: false; statusCode: number; reason: string; resolvedGroupIds?: string[] }
-> {
-  const { groupIdParam, userId } = opts;
-
-  const resolvedGroupIds = await resolveGroupUuidCandidates(groupIdParam);
-  if (resolvedGroupIds.length === 0) {
-    return { ok: false, statusCode: 404, reason: "group_not_found", resolvedGroupIds };
-  }
-
-  for (const gid of resolvedGroupIds) {
-    const { data, error } = await sb
-      .from("group_memberships")
-      .select("id,status,group_id,user_id")
-      .eq("group_id", gid)
-      .eq("user_id", userId)
-      .maybeSingle();
-
-    if (error) {
-      console.error("membership check error:", error);
-      return { ok: false, statusCode: 500, reason: "membership_check_failed", resolvedGroupIds };
-    }
-
-    if (!data) continue;
-
-    const status = ((data as any)?.status as string | null | undefined) ?? null;
-    if (status && ["removed", "banned", "disabled", "inactive"].includes(status)) {
-      return { ok: false, statusCode: 403, reason: "status_blocked", resolvedGroupIds };
-    }
-
-    return { ok: true, matchedGroupId: gid, status };
-  }
-
-  return { ok: false, statusCode: 403, reason: "not_member", resolvedGroupIds };
-}
 
 // ===== ボス名ブロックリスト関連 =====
 // 各マスタの取得とキャッシュは lib/masters.ts（管理画面の保存内容 → 無ければスプシ）
@@ -534,11 +464,7 @@ async function retractEarly(
   if (!raidInternalId) return;
   const deleted = await deletePending(groupUuid, raidInternalId);
   if (deleted === 0 && !earlySent) return;
-  await broadcastRaid(
-    realtimeChannelNameForGroup(groupUuid),
-    { raid_internal_id: raidInternalId },
-    "retract"
-  );
+  await deliver(groupUuid, "retract", { raid_internal_id: raidInternalId });
 }
 
 // 参戦人数による抑制（POST本体と同じルール）
@@ -649,7 +575,7 @@ async function handleEarlyPost(opts: {
 
   await Promise.all([
     savePending(pendingRow),
-    broadcastRaid(realtimeChannelNameForGroup(matchedGroupId), payload),
+    deliver(matchedGroupId, "pending", payload),
   ]);
   return NextResponse.json({ ok: true, early: true }, { status: 200 });
 }
@@ -676,7 +602,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "userId is required" }, { status: 401 });
   }
 
-  const mem = await findMembershipMatchedGroupId({
+  const mem = await findMembershipMatchedGroupId(sb, {
     groupIdParam,
     userId: callerUserId,
   });
@@ -885,7 +811,7 @@ async function handlePost(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ error: "senderUserId is required" }, { status: 401 });
     }
 
-    const mem = await findMembershipMatchedGroupId({
+    const mem = await findMembershipMatchedGroupId(sb, {
       groupIdParam,
       userId: senderUserId,
     });
@@ -1048,8 +974,7 @@ if (
       created_at: toJstIsoString((inserted as any)?.created_at),
     };
 
-    const channelName = realtimeChannelNameForGroup(matchedGroupId);
-    await broadcastRaid(channelName, payload);
+    await deliver(matchedGroupId, "raid", payload);
     // 正式な行が入ったので「ID待ち」行は不要（表示中のサイトは raid_internal_id で置き換え済み）
     await Promise.all([learnPromise, deletePending(matchedGroupId, supporterRow.raid_internal_id)]);
 

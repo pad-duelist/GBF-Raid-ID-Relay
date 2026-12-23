@@ -10,14 +10,14 @@ const supabase = createClient(supabaseUrl, serviceRoleKey, {
   auth: { persistSession: false },
 });
 
-// ヘッダーから userId を取得（必須）
-function getUserIdFromRequest(req: NextRequest): string | null {
-  const headerUserId =
-    req.headers.get("x-user-id") ?? req.headers.get("X-User-Id");
-  if (headerUserId && headerUserId.trim().length > 0) {
-    return headerUserId.trim();
-  }
-  return null;
+// ログイン中のユーザーIDを取得（Authorization: Bearer <access_token> を Supabase に検証させる）
+// このトークンは送信者の本人確認に使うので、x-user-id のような自己申告で渡してはいけない
+async function getUserIdFromRequest(req: NextRequest): Promise<string | null> {
+  const auth = req.headers.get("authorization") ?? "";
+  const token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+  if (!token) return null;
+  const { data, error } = await supabase.auth.getUser(token);
+  return error ? null : data.user?.id ?? null;
 }
 
 // プロファイルを取得 or 作成して返す
@@ -54,10 +54,10 @@ async function getOrCreateProfile(userId: string) {
 // GET: トークン取得（なければ発行）
 export async function GET(req: NextRequest) {
   try {
-    const userId = getUserIdFromRequest(req);
+    const userId = await getUserIdFromRequest(req);
     if (!userId) {
       return NextResponse.json(
-        { error: "Unauthorized (user id missing)" },
+        { error: "Unauthorized (login required)" },
         { status: 401 }
       );
     }
@@ -96,10 +96,10 @@ export async function GET(req: NextRequest) {
 // POST: トークン再発行
 export async function POST(req: NextRequest) {
   try {
-    const userId = getUserIdFromRequest(req);
+    const userId = await getUserIdFromRequest(req);
     if (!userId) {
       return NextResponse.json(
-        { error: "Unauthorized (user id missing)" },
+        { error: "Unauthorized (login required)" },
         { status: 401 }
       );
     }

@@ -24,6 +24,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const apiBaseUrlInput = document.getElementById("apiBaseUrl");
   const groupIdsInput = document.getElementById("groupIds");
   const userIdInput = document.getElementById("userId");
+  const extensionTokenInput = document.getElementById("extensionToken");
   const saveButton = document.getElementById("save");
   const status = document.getElementById("status");
 
@@ -35,6 +36,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // 旧: groupId（単体）
       groupId: "",
       userId: "",
+      extensionToken: "",
     },
     (items) => {
       apiBaseUrlInput.value =
@@ -47,6 +49,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       groupIdsInput.value = list.join("\n");
       userIdInput.value = items.userId || "";
+      extensionTokenInput.value = items.extensionToken || "";
     }
   );
 
@@ -60,9 +63,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const groupId = groupIds[0] || "";
 
     const userId = userIdInput.value.trim();
+    const extensionToken = extensionTokenInput.value.trim();
 
     chrome.storage.sync.set(
-      { apiBaseUrl, groupIds, groupId, userId },
+      { apiBaseUrl, groupIds, groupId, userId, extensionToken },
       () => {
         status.textContent = "保存しました。";
         setTimeout(() => {

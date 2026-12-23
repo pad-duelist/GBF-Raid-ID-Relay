@@ -6,7 +6,7 @@
   <style>
     body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; padding: 16px; }
     label { display: block; margin-top: 12px; }
-    input[type="text"], input[type="url"], textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; }
+    input[type="text"], input[type="password"], input[type="url"], textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; }
     textarea { min-height: 90px; resize: vertical; }
     button { margin-top: 16px; padding: 6px 12px; }
     #status { margin-top: 8px; font-size: 12px; color: #008000; }
@@ -32,6 +32,12 @@
     ユーザーID:
     <input id="userId" type="text" />
     <small>サイトの「拡張機能用ユーザーID」ページに表示されるIDを貼り付けてください。<br />表示名はサイトの同じページで設定します。</small>
+  </label>
+
+  <label>
+    送信トークン:
+    <input id="extensionToken" type="password" autocomplete="off" />
+    <small>サイトからダウンロードした拡張機能には入力済みです。空でも送信できますが、高速な中継は使われません。</small>
   </label>
 
   <button id="save">保存</button>

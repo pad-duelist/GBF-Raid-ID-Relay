@@ -7,14 +7,26 @@ const DEFAULT_CFG = {
   groupIds: [],
   groupId: "",
   userId: "",
+  extensionToken: "",
 };
 let localCfg = null;
+let relaySession = null; // background が用意した中継の送信トークン（relay.js）
 
 function refreshCfg() {
   chrome.storage.sync.get(DEFAULT_CFG, (items) => { localCfg = items || DEFAULT_CFG; });
 }
 refreshCfg();
-chrome.storage.onChanged.addListener((changes, area) => { if (area === "sync") refreshCfg(); });
+chrome.storage.local.get(RELAY_SESSION_KEY, (items) => { relaySession = items?.[RELAY_SESSION_KEY] || null; });
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "sync") refreshCfg();
+  if (area === "local" && changes[RELAY_SESSION_KEY]) relaySession = changes[RELAY_SESSION_KEY].newValue || null;
+});
+
+// 送信トークンの期限が近ければ、参戦前に取り直しておいてもらう
+function refreshRelay() {
+  try { chrome.runtime.sendMessage({ type: "GBF_RELAY_REFRESH" }); } catch (_) {}
+}
+refreshRelay();
 
 function normalizeGroupIds(input) {
   if (Array.isArray(input)) {
@@ -191,7 +203,7 @@ window.addEventListener("message", (ev) => {
   const endpoint = `${apiBaseUrl}/api/raids`;
   let allOk = true;
   let needRetry = false;
-  const sends = groups.map((groupId) =>
+  const sendLegacy = () => Promise.all(groups.map((groupId) =>
     sendRaidDirect(endpoint, { groupId, ...baseBody }).catch((e) => {
       allOk = false;
       // 4xx（グループ不存在・非メンバー等）はリトライしても同じ結果なので再送しない
@@ -199,9 +211,9 @@ window.addEventListener("message", (ev) => {
       const status = m ? Number(m[1]) : 0;
       if (!(status >= 400 && status < 500)) needRetry = true;
     })
-  );
+  ));
 
-  Promise.all(sends).then(() => {
+  deliverRaid(usableRelaySession(relaySession, cfg), baseBody, sendLegacy).then(() => {
     if (!allOk && !needRetry) {
       console.warn("[GBF Raid][cs] 送信先グループの設定を確認してください（存在しない／参加していないグループがあります）");
       return;
@@ -253,6 +265,7 @@ function burstPollOnRaidMulti() {
 }
 
 window.addEventListener("hashchange", () => {
+  refreshRelay();
   trackSupporterHash();
   sendEarlyOnSupporter();
   preWarmApi();

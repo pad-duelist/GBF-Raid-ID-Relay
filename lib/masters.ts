@@ -180,6 +180,22 @@ export async function getMasterRows<K extends MasterKey>(key: K): Promise<Master
   }
 }
 
+/**
+ * 全マスタを読み直す。1つでも読めなければ例外にする。
+ * 中継サーバーへの同期用: getMasterRows は失敗時に空を返すことがあり、
+ * それを送るとブロックリストが無効になってしまうため。
+ */
+export async function readAllMastersStrict(): Promise<MasterRows> {
+  const saved = (await readStoredMasters()) ?? {};
+  const entries = await Promise.all(
+    MASTER_KEYS.map(async (key) => {
+      const url = CSV_URLS[key];
+      return [key, saved[key]?.rows ?? (url ? await fetchCsv(key, url) : [])];
+    })
+  );
+  return Object.fromEntries(entries) as MasterRows;
+}
+
 /** 保存直後に、同じサーバーインスタンスでは待たずに反映させる */
 export function invalidateMasters() {
   storedAt = 0;

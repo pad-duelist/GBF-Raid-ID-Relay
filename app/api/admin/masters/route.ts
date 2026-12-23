@@ -15,6 +15,7 @@ import {
   readStoredMasters,
 } from "@/lib/masters";
 import { MASTER_KEYS, isMasterKey, sanitizeRows } from "@/lib/mastersShared";
+import { syncRelayConfig } from "@/lib/relay";
 
 export const dynamic = "force-dynamic";
 
@@ -103,5 +104,6 @@ export async function POST(req: NextRequest) {
   if (!data?.length) return j({ ok: false, error: "conflict" }, 409);
 
   invalidateMasters();
+  await syncRelayConfig({ force: true }); // 失敗しても保存は成功扱い（定期同期で追いつく）
   return j({ ok: true, rows, version: data[0].version, updatedAt: data[0].updated_at });
 }

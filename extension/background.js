@@ -1,3 +1,4 @@
+importScripts("relay.js");
 console.log("[GBF Raid] background loaded (multi-group userId mode)");
 // --- config cache (avoid storage.sync.get on every send) ---
 let cfgCache = null;
@@ -11,6 +12,7 @@ function getSyncConfigRaw() {
         groupIds: [],
         groupId: "",
         userId: "",
+        extensionToken: "",
       },
       (items) => resolve(items || {})
     );
@@ -37,8 +39,63 @@ if (chrome.storage && chrome.storage.onChanged && chrome.storage.sync) {
     getSyncConfigRaw().then((cfg) => {
       cfgCache = cfg;
       cfgCacheLoaded = true;
+      void refreshRelaySession();
     });
   });
+}
+
+// --- 中継の送信トークン（storage.local に置き、content script と共用） ---
+let relayRefreshing = null;
+
+async function getRelaySession(cfg) {
+  const items = await chrome.storage.local.get(RELAY_SESSION_KEY);
+  return usableRelaySession(items[RELAY_SESSION_KEY], cfg);
+}
+
+// 期限が近ければ取り直す。取れなかったときは従来経路のまま動く
+function refreshRelaySession() {
+  relayRefreshing ??= doRefreshRelaySession()
+    .catch((e) => console.warn("[GBF Raid] relay token failed", e))
+    .finally(() => { relayRefreshing = null; });
+  return relayRefreshing;
+}
+
+async function doRefreshRelaySession() {
+  const cfg = await getSyncConfigCached();
+  const userId = (cfg.userId || "").trim();
+  const extensionToken = (cfg.extensionToken || "").trim();
+  if (!userId || !extensionToken) return;
+
+  const now = Date.now() / 1000;
+  const key = relayConfigKey(cfg);
+  const saved = (await chrome.storage.local.get(RELAY_SESSION_KEY))[RELAY_SESSION_KEY];
+  if (saved && saved.key === key && saved.recheckAt > now) return;
+
+  // 確認に失敗したときも、直前のセッションが有効な間は使い続ける
+  const previous = usableRelaySession(saved, cfg);
+  let next = { ...previous, key, recheckAt: now + 60 };
+  try {
+    const apiBaseUrl = cfg.apiBaseUrl || "https://gbf-raid-id-relay.vercel.app";
+    const res = await fetch(`${apiBaseUrl}/api/relay/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role: "sender", userId, extensionToken, groupIds: resolveGroupList(cfg) }),
+      credentials: "omit",
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const s = await res.json();
+      next =
+        s.token && (s.mode === "dual" || s.mode === "relay")
+          ? { key, mode: s.mode, url: s.url, token: s.token, exp: s.exp, recheckAt: s.exp - RELAY_REFRESH_BEFORE_SEC }
+          : { key, mode: "legacy", recheckAt: now + RELAY_LEGACY_RECHECK_SEC };
+    } else if (res.status < 500) {
+      console.warn("[GBF Raid] relay token refused", res.status);
+      next = { key, mode: "legacy", recheckAt: now + RELAY_LEGACY_RECHECK_SEC };
+    }
+  } finally {
+    await chrome.storage.local.set({ [RELAY_SESSION_KEY]: next });
+  }
 }
 
 // --- per-tab tracking ---
@@ -70,8 +127,16 @@ function normalizeGroupIds(input) {
   );
 }
 
+// 設定の送信先グループ（未設定なら従来通り friends1）
+function resolveGroupList(cfg) {
+  const list = normalizeGroupIds(cfg.groupIds);
+  if (list.length > 0) return list;
+  const single = normalizeGroupIds(cfg.groupId);
+  return single.length > 0 ? single : ["friends1"];
+}
+
 // --- 同梱の defaults.json から初期設定を入れる ---
-// サイトのDLページがzipに書き込む（userId / groupIds）。
+// サイトのDLページがzipに書き込む（userId / extensionToken / groupIds）。
 // 表示名はサイト側で設定するので、拡張機能では扱わない。
 // 未設定の項目だけ埋めるので、設定済みの人が更新しても上書きしない。
 async function applyBundledDefaults() {
@@ -86,6 +151,16 @@ async function applyBundledDefaults() {
 
     const userId = String(d.userId ?? "").trim();
     if (userId && !String(cur.userId ?? "").trim()) patch.userId = userId;
+
+    // 送信トークンはDLのたびに最新のものが入るので、同じユーザーなら上書きする
+    const extensionToken = String(d.extensionToken ?? "").trim();
+    if (
+      extensionToken &&
+      extensionToken !== cur.extensionToken &&
+      userId === (patch.userId || String(cur.userId ?? "").trim())
+    ) {
+      patch.extensionToken = extensionToken;
+    }
 
     const groups = normalizeGroupIds(d.groupIds);
     const hasGroups =
@@ -114,24 +189,7 @@ async function postRaidToApi(payload) {
     const cfg = await getSyncConfigCached();
     const apiBaseUrl = cfg.apiBaseUrl || "https://gbf-raid-id-relay.vercel.app";
 
-          // ✅ 送信先グループ一覧（優先順位: payload.groupIds > cfg.groupIds > payload.groupId/cfg.groupId）
-    const fromPayload = normalizeGroupIds(payload.groupIds);
-    const fromCfg = normalizeGroupIds(cfg.groupIds);
-
-    const fallbackSingle =
-      normalizeGroupIds(payload.groupId).length > 0
-        ? normalizeGroupIds(payload.groupId)
-        : normalizeGroupIds(cfg.groupId);
-
-    let groupList =
-      fromPayload.length > 0
-        ? fromPayload
-        : fromCfg.length > 0
-        ? fromCfg
-        : fallbackSingle;
-
-    // 何も設定がなければ従来通り friends1
-    if (!groupList || groupList.length === 0) groupList = ["friends1"];
+    const groupList = resolveGroupList(cfg);
 
     const senderUserId = (cfg.userId || "").trim() || null;
 
@@ -161,27 +219,31 @@ async function postRaidToApi(payload) {
 
     console.log("[GBF Raid] groups =", groupList);
 
-    // ✅ 全グループへ送信（並列）
-    const results = await Promise.allSettled(
-      groupList.map(async (groupId) => {
-        const body = { groupId, ...baseBody };
-        console.log("[GBF Raid] POST", apiBaseUrl + "/api/raids", body);
-        const res = await fetch(`${apiBaseUrl}/api/raids`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (!res.ok) {
-          const text = await res.text();
-          console.error("[GBF Raid] API error group=" + groupId, res.status, text);
-          throw new Error("API error: " + groupId);
-        }
-        return true;
-      })
-    );
+    // 従来経路: 全グループへ送信（並列）
+    const sendLegacy = async () => {
+      const results = await Promise.allSettled(
+        groupList.map(async (groupId) => {
+          const body = { groupId, ...baseBody };
+          console.log("[GBF Raid] POST", apiBaseUrl + "/api/raids", body);
+          const res = await fetch(`${apiBaseUrl}/api/raids`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          if (!res.ok) {
+            const text = await res.text();
+            console.error("[GBF Raid] API error group=" + groupId, res.status, text);
+            throw new Error("API error: " + groupId);
+          }
+          return true;
+        })
+      );
 
-    const failed = results.filter((r) => r.status === "rejected");
-    if (failed.length > 0) throw new Error("Some groups failed: " + failed.length);
+      const failed = results.filter((r) => r.status === "rejected");
+      if (failed.length > 0) throw new Error("Some groups failed: " + failed.length);
+    };
+
+    await deliverRaid(await getRelaySession(cfg), baseBody, sendLegacy);
     return true;
   } catch (e) {
     console.error("[GBF Raid] postRaidToApi error", e);
@@ -364,15 +426,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // サポーター選択画面に入った時点の早期送信
   if (msg && msg.type === "GBF_SEND_EARLY") {
     const p = msg.payload || {};
-    getSyncConfigCached().then((cfg) => {
+    getSyncConfigCached().then(async (cfg) => {
       const senderUserId = (cfg.userId || "").trim();
       if (!senderUserId || !p.raidInternalId || !p.questId) return;
 
       const apiBaseUrl = cfg.apiBaseUrl || "https://gbf-raid-id-relay.vercel.app";
-      let groupList = normalizeGroupIds(cfg.groupIds);
-      if (groupList.length === 0) groupList = normalizeGroupIds(cfg.groupId);
-      if (groupList.length === 0) groupList = ["friends1"];
-
       const body = {
         stage: "supporter",
         raidInternalId: String(p.raidInternalId),
@@ -385,14 +443,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         senderUserId,
       };
 
-      for (const groupId of groupList) {
-        fetch(`${apiBaseUrl}/api/raids`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ groupId, ...body }),
-        }).catch(() => {});
-      }
+      const sendLegacy = async () => {
+        for (const groupId of resolveGroupList(cfg)) {
+          fetch(`${apiBaseUrl}/api/raids`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ groupId, ...body }),
+          }).catch(() => {});
+        }
+      };
+      await deliverRaid(await getRelaySession(cfg), body, sendLegacy);
     });
+    return;
+  }
+
+  // 中継の送信トークンを先に用意しておく（ゲーム画面を開いたとき・画面遷移時）
+  if (msg && msg.type === "GBF_RELAY_REFRESH") {
+    void refreshRelaySession();
     return;
   }
 

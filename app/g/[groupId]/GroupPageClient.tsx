@@ -10,6 +10,7 @@ import { formatNumberWithComma } from "@/lib/numberFormat";
 import GbfAssistList, { type AssistCardItem } from "./GbfAssistList";
 import { useBattleNameMap } from "@/lib/useBattleNameMap";
 import useBattleMapping, { normalizeKey } from "@/lib/useBattleMapping";
+import { connectRelay, type RelayEvent, type RelaySession } from "@/lib/relayClient";
 
 type RaidRow = {
   id: string;
@@ -36,6 +37,14 @@ type RaidRow = {
 // 同じレイドを表すキー（早期送信と参戦時の送信を同一視する）
 const raidKey = (r: RaidRow): string =>
   r.raid_internal_id ? `in:${r.raid_internal_id}` : `id:${r.id}`;
+
+// DO中継から届いた行のID（中継側で付けたもの）。DBの行は別のIDを持つので、この形で同じ投稿と見なす
+const relayRowId = (r: Pick<RaidRow, "group_id" | "raid_id">): string =>
+  `rl:${r.group_id}:${r.raid_id}`;
+const isRelayRow = (r: RaidRow): boolean => r.id.toString().startsWith("rl:");
+
+// この端末だけ受信経路を切り替える（"1": 中継 / "0": 従来の Realtime）。無ければサーバーの設定に従う
+const RELAY_OVERRIDE_KEY = "gbf-raid-relay";
 
 // 早期送信の行を残す時間（参戦されないまま放置されたもの）
 const PENDING_TTL_MS = 10 * 60 * 1000;
@@ -191,7 +200,8 @@ export default function GroupPageClient({
 /**
  * ★UI本体（Realtime対応）
  * - 初回は /api/raids で取得
- * - 以降は /api/raids?mode=channel で得たチャンネルを Realtime(broadcast)購読
+ * - 以降は DO中継の WebSocket（/api/relay/token で接続先を取得）で受信
+ * - 中継が無効・使えないときは /api/raids?mode=channel で得たチャンネルを Realtime(broadcast)購読
  */
 function GroupPageInner({
   groupId,
@@ -226,6 +236,16 @@ function GroupPageInner({
 
   const [raids, setRaids] = useState<RaidRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const raidsRef = useRef<RaidRow[]>([]);
+  useEffect(() => {
+    raidsRef.current = raids;
+  }, [raids]);
+
+  // 同じ投稿が中継とDB取得の両方から来るので、先に表示した方のIDに揃える
+  // （途中でIDが変わると、新着と誤認して通知音・自動コピーが動いてしまう）
+  const relayIdsRef = useRef<Set<string>>(new Set());
+  const fetchedIdsRef = useRef<Set<string>>(new Set());
+  const initialFetchRef = useRef<Promise<unknown>>(Promise.resolve());
 
   // 自分の投稿の表示切り替え（全グループ表示のみ。通常のグループページでは常に非表示）
   const canToggleOwn = !!groupIds && groupIds.length > 0;
@@ -505,7 +525,13 @@ function GroupPageInner({
 
         const json = await res.json();
         const rawData: RaidRow[] = Array.isArray(json) ? json : (json.raids as RaidRow[]) ?? [];
-        return rawData.map((r) => enrichSeries(r));
+        return rawData.map((r) => {
+          if (!r.raid_id) return enrichSeries(r);
+          const relayId = relayRowId(r);
+          if (relayIdsRef.current.has(relayId)) return enrichSeries({ ...r, id: relayId });
+          fetchedIdsRef.current.add(relayId);
+          return enrichSeries(r);
+        });
       };
 
       const chunks = await Promise.all(targetGroupIds.map((gid) => fetchOne(gid)));
@@ -526,20 +552,22 @@ function GroupPageInner({
       const sliced = sorted.slice(0, 50);
 
       const fetchedKeys = new Set(sliced.map(raidKey));
-      setRaids((prev) => {
+      const fetchedIds = new Set(sliced.map((r) => r.id));
+      // 中継で届いた行はDBへの保存が後追いなので、まだ取得結果に無くても残す
+      const withUnsaved = (prev: RaidRow[]): RaidRow[] => {
         const now = Date.now();
-        const keepPending = prev.filter(
-          (r) =>
-            r.pending &&
-            !fetchedKeys.has(raidKey(r)) &&
-            now - Date.parse(r.created_at) < PENDING_TTL_MS
+        const keep = prev.filter((r) =>
+          r.pending
+            ? !fetchedKeys.has(raidKey(r)) && now - Date.parse(r.created_at) < PENDING_TTL_MS
+            : isRelayRow(r) && !fetchedIds.has(r.id)
         );
-        if (keepPending.length === 0) return sliced;
-        return [...keepPending, ...sliced]
+        if (keep.length === 0) return sliced;
+        return [...keep, ...sliced]
           .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
           .slice(0, 50);
-      });
-      return sliced;
+      };
+      setRaids(withUnsaved);
+      return withUnsaved(raidsRef.current);
     } catch (e) {
       console.error("fetchRaids error", e);
       setRaids([]);
@@ -555,7 +583,7 @@ function GroupPageInner({
 
   useEffect(() => {
     setLoading(true);
-    void fetchRaids();
+    initialFetchRef.current = fetchRaids();
   }, [targetKey, fetchRaids]);
 
   // ===== サポーター遷移モード =====
@@ -821,6 +849,54 @@ function GroupPageInner({
     [enrichSeries, isOwnRaid]
   );
 
+  const removePending = useCallback((internalId: string) => {
+    // 参戦時に抑制・ブロックされた早期送信を取り消す
+    setRaids((prev) => {
+      const next = prev.filter((r) => !(r.pending && r.raid_internal_id === internalId));
+      return next.length === prev.length ? prev : next;
+    });
+  }, []);
+
+  // ===== DO中継での受信 =====
+  const fetchRelaySession = useCallback(async (): Promise<RelaySession | null> => {
+    const override = window.localStorage.getItem(RELAY_OVERRIDE_KEY);
+    if (override === "0" || targetGroupIds.length === 0) return null;
+
+    // 中継は本人確認にログイン情報を使う（ログインが切れていれば従来の経路で受信する）
+    const { data } = (await getSupabaseBrowserClient()?.auth.getSession()) ?? { data: null };
+    const accessToken = data?.session?.access_token;
+    if (!accessToken) return null;
+
+    const res = await fetch("/api/relay/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ role: "viewer", groupIds: targetGroupIds }),
+      cache: "no-store",
+    });
+    if (res.status >= 500) throw new Error(`relay token: ${res.status}`);
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json?.token || (!json.enabled && override !== "1")) return null;
+    return { url: json.url, token: json.token, exp: json.exp };
+  }, [targetGroupIds]);
+
+  const onRelayEvent = useCallback(
+    (event: RelayEvent) => {
+      const row = event.row as RaidRow;
+      if (event.type === "retract") {
+        if (row.raid_internal_id) removePending(row.raid_internal_id);
+        return;
+      }
+      if (!showOwnRef.current && isOwnRaid(row)) return;
+      if (event.type === "raid") {
+        if (fetchedIdsRef.current.has(row.id)) return; // DBから取得済み
+        relayIdsRef.current.add(row.id);
+      }
+      upsertIncomingRaid(row);
+    },
+    [isOwnRaid, removePending, upsertIncomingRaid]
+  );
+
   const setupRealtime = useCallback(async () => {
     if (!targetGroupIds || targetGroupIds.length === 0) return;
 
@@ -879,13 +955,8 @@ function GroupPageInner({
           upsertIncomingRaid(row);
         })
         .on("broadcast", { event: "retract" }, (payload: any) => {
-          // 参戦時に抑制・ブロックされた早期送信を取り消す
           const internalId = (payload as any)?.payload?.raid_internal_id as string | undefined;
-          if (!internalId) return;
-          setRaids((prev) => {
-            const next = prev.filter((r) => !(r.pending && r.raid_internal_id === internalId));
-            return next.length === prev.length ? prev : next;
-          });
+          if (internalId) removePending(internalId);
         })
     );
 
@@ -903,7 +974,7 @@ function GroupPageInner({
         }
       });
     });
-  }, [targetGroupIds, targetKey, teardownRealtime, upsertIncomingRaid]);
+  }, [targetGroupIds, targetKey, teardownRealtime, upsertIncomingRaid, removePending]);
 
   // setupRealtime を Ref 経由で参照（scheduleRetry との相互依存を回避）
   const setupRealtimeRef = useRef(setupRealtime);
@@ -945,21 +1016,39 @@ function GroupPageInner({
 
   useEffect(() => {
     let disposed = false;
+    let stopRelay: (() => void) | null = null;
+
+    const startLegacy = () => {
+      if (disposed) return;
+      setupRealtime().catch((e) => console.error("setupRealtime error", e));
+    };
 
     (async () => {
+      let session: RelaySession | null = null;
       try {
-        if (disposed) return;
-        await setupRealtime();
+        session = await fetchRelaySession();
       } catch (e) {
-        console.error("setupRealtime error", e);
+        console.warn("relay unavailable; using realtime:", e);
       }
+      if (!session) return startLegacy();
+
+      // 先に一覧を出しておく（直近分のスナップショットを新着扱いして通知音が鳴るのを防ぐ）
+      await initialFetchRef.current;
+      if (disposed) return;
+      stopRelay = connectRelay({
+        session,
+        fetchSession: fetchRelaySession,
+        onEvent: onRelayEvent,
+        onUnavailable: startLegacy,
+      });
     })();
 
     return () => {
       disposed = true;
+      stopRelay?.();
       void teardownRealtime();
     };
-  }, [targetKey, setupRealtime, teardownRealtime]);
+  }, [targetKey, setupRealtime, teardownRealtime, fetchRelaySession, onRelayEvent]);
 
   // ===== タブ/ウィンドウ復帰時の「瞬間コピー」ロジック（あなたの元のまま） =====
   useEffect(() => {
@@ -1434,7 +1523,7 @@ function GroupPageInner({
               memberMax: raid.member_max,
               timeAgo: formatTimeAgo(new Date(raid.created_at)),
               userName: raid.user_name ?? "匿名",
-              isCopied: copiedIds.has(raid.id),
+              isCopied: copiedIds.has(raid.id) || copiedIds.has(relayRowId(raid)),
               isAutoCopied: raid.id === lastAutoCopiedRaidId,
               modeBadge: supporterMode
                 ? canOpenSupporter

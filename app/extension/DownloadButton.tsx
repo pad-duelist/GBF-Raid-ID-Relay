@@ -103,13 +103,22 @@ export default function DownloadButton({ zipPath, version }: Props) {
       if (!res.ok) throw new Error(`zipの取得に失敗しました (${res.status})`);
       const base = await res.blob();
 
-      // ブラウザ内で defaults.json を差し込む（ユーザーIDはサーバーに送らない）
+      // 送信者の本人確認に使うトークン（中継への送信に必要）
+      const { data: auth } = (await supabase?.auth.getSession()) ?? { data: null };
+      const tokenRes = await fetch("/api/profile/extension-token", {
+        headers: { Authorization: `Bearer ${auth?.session?.access_token ?? ""}` },
+        cache: "no-store",
+      });
+      if (!tokenRes.ok) throw new Error("送信トークンを取得できませんでした。ログインし直してください。");
+      const { extensionToken } = (await tokenRes.json()) as { extensionToken: string };
+
+      // ブラウザ内で defaults.json を差し込む
       const JSZip = (await import("jszip")).default;
       const zip = await JSZip.loadAsync(base);
       zip.file(
         `${ZIP_TOP_DIR}/defaults.json`,
         JSON.stringify(
-          { userId: preset.userId, groupIds: preset.groupIds },
+          { userId: preset.userId, extensionToken, groupIds: preset.groupIds },
           null,
           2
         )
@@ -174,7 +183,7 @@ export default function DownloadButton({ zipPath, version }: Props) {
             </li>
           </ul>
           <div className="mt-1 text-emerald-200/80">
-            このzipにはあなたのユーザーIDが入っています。他の人に渡さないでください。
+            このzipにはあなたのユーザーIDと送信トークンが入っています。他の人に渡さないでください。
           </div>
         </div>
       )}
