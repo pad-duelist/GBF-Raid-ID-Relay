@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { getUserDamageOverrideMap } from "@/lib/userDamageOverrides";
+import { getMasterRows } from "@/lib/masters";
 import { computeRangeUtc, type RankingPeriod } from "@/lib/rankingRange";
 import { applyDisplayNames, getDisplayNames } from "@/lib/displayNames";
 
@@ -178,13 +179,7 @@ async function findMembershipMatchedGroupId(opts: {
 }
 
 // ===== ボス名ブロックリスト関連 =====
-const BOSS_BLOCKLIST_CSV_URL =
-  process.env.BOSS_BLOCKLIST_CSV_URL ?? process.env.NEXT_PUBLIC_BOSS_BLOCKLIST_CSV_URL;
-
-let bossBlockList: Set<string> | null = null;
-let lastBossBlockListFetched = 0;
-const BOSS_BLOCKLIST_TTL = 5 * 60 * 1000;
-
+// 各マスタの取得とキャッシュは lib/masters.ts（管理画面の保存内容 → 無ければスプシ）
 function normalizeBossName(name: string): string {
   return (name ?? "")
     .replace(/\u00A0/g, " ") // NBSP(見えない空白)
@@ -194,53 +189,8 @@ function normalizeBossName(name: string): string {
     .trim();
 }
 async function loadBossBlockList(): Promise<Set<string>> {
-  const now = Date.now();
-
-  if (bossBlockList && now - lastBossBlockListFetched < BOSS_BLOCKLIST_TTL) {
-    return bossBlockList;
-  }
-
-  if (!BOSS_BLOCKLIST_CSV_URL) {
-    bossBlockList = new Set();
-    lastBossBlockListFetched = now;
-    return bossBlockList;
-  }
-
-  try {
-    const res = await fetch(BOSS_BLOCKLIST_CSV_URL, { cache: "no-store" });
-    if (!res.ok) throw new Error(`Failed to fetch blocklist: ${res.status}`);
-    const text = await res.text();
-
-    const lines = text
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-
-    const set = new Set<string>();
-    for (const line of lines) {
-      const first = line.split(",")[0]?.trim();
-      if (!first) continue;
-      if (first.toLowerCase() === "boss_name") continue;
-      set.add(normalizeBossName(first));
-    }
-
-    bossBlockList = set;
-    lastBossBlockListFetched = now;
-    return set;
-} catch (e) {
-  console.error("loadBossBlockList error:", e);
-
-  // 重要：取得失敗で空Setに切り替えると、その間ブロックが無効化されて「たまに漏れる」原因になる
-  if (bossBlockList) {
-    // 失敗時は lastBossBlockListFetched を更新しない（次リクエストで早めに再取得させる）
-    return bossBlockList;
-  }
-
-  // 初回取得に失敗した場合だけ空（やむを得ない）
-  bossBlockList = new Set();
-  lastBossBlockListFetched = now;
-  return bossBlockList;
-}
+  const rows = await getMasterRows("blocklist");
+  return new Set(rows.map((r) => normalizeBossName(r.boss_name)));
 }
 
 async function isBossBlocked(name: string | null | undefined): Promise<boolean> {
@@ -249,24 +199,7 @@ async function isBossBlocked(name: string | null | undefined): Promise<boolean> 
   return set.has(normalizeBossName(name));
 }
 
-// ===== ボス名 CSV マッピング関連 =====
-const BOSS_MAP_CSV_URL =
-  process.env.BOSS_MAP_CSV_URL ?? process.env.NEXT_PUBLIC_BOSS_NAME_MAP_CSV_URL;
-
-
-// ===== battle mapping（boss_name -> series）CSV =====
-// 既存の NEXT_PUBLIC_BATTLE_MAPPING_CSV_URL をサーバ側でも参照してシリーズ判定に使う
-const BATTLE_MAPPING_CSV_URL =
-  process.env.BATTLE_MAPPING_CSV_URL ?? process.env.NEXT_PUBLIC_BATTLE_MAPPING_CSV_URL;
-
-// ===== series ごとの参戦者数上限（series,max）CSV =====
-// 例: 禁禍,17  (min は 1 固定)
-const SERIES_MEMBER_MAX_CSV_URL = process.env.SERIES_MEMBER_MAX_CSV_URL;
-
-let bossMapCache: { map: Record<string, string>; sortedKeys: string[] } | null = null;
-let lastBossMapFetched = 0;
-const BOSS_MAP_TTL = 5 * 60 * 1000;
-
+// ===== ボス名の統合（変換前 → 変換後） =====
 function toHalfwidthAndLower(s: string) {
   return (s || "")
     .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
@@ -287,56 +220,10 @@ function normalizeKey(raw: string) {
   return removeCommonNoise(toHalfwidthAndLower(raw || ""));
 }
 
-async function fetchBossNameMapCached(
-  force = false
-): Promise<{ map: Record<string, string>; sortedKeys: string[] }> {
-  const now = Date.now();
-  if (!force && bossMapCache && now - lastBossMapFetched < BOSS_MAP_TTL) {
-    return bossMapCache;
-  }
-
-  const empty = { map: {} as Record<string, string>, sortedKeys: [] as string[] };
-  if (!BOSS_MAP_CSV_URL) {
-    bossMapCache = empty;
-    lastBossMapFetched = now;
-    return empty;
-  }
-
-  try {
-    const res = await fetch(BOSS_MAP_CSV_URL, { cache: "no-store" });
-    if (!res.ok) throw new Error(`failed to fetch boss map csv: ${res.status}`);
-    const text = await res.text();
-
-    const lines = text
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-
-    const map: Record<string, string> = {};
-
-    const header = lines[0]?.toLowerCase() ?? "";
-    const startIndex =
-      header.includes("from") || header.includes("before") || header.includes("変換前") ? 1 : 0;
-
-    for (let i = startIndex; i < lines.length; i++) {
-      const cols = lines[i].split(",");
-      const from = cols[0]?.trim();
-      const to = cols[1]?.trim();
-      if (!from || !to) continue;
-      map[normalizeKey(from)] = to;
-    }
-
-    const sortedKeys = Object.keys(map).sort((a, b) => b.length - a.length);
-
-    bossMapCache = { map, sortedKeys };
-    lastBossMapFetched = now;
-    return bossMapCache;
-  } catch (e) {
-    console.error("fetchBossNameMapCached error:", e);
-    bossMapCache = empty;
-    lastBossMapFetched = now;
-    return empty;
-  }
+async function loadBossNameMap(): Promise<{ map: Record<string, string>; sortedKeys: string[] }> {
+  const map: Record<string, string> = {};
+  for (const r of await getMasterRows("name_map")) map[normalizeKey(r.before)] = r.after;
+  return { map, sortedKeys: Object.keys(map).sort((a, b) => b.length - a.length) };
 }
 
 async function mapNormalize(name: string | null | undefined): Promise<string | null> {
@@ -345,7 +232,7 @@ async function mapNormalize(name: string | null | undefined): Promise<string | n
   const raw = String(name).trim();
   if (!raw) return null;
 
-  const { map, sortedKeys } = await fetchBossNameMapCached(false);
+  const { map, sortedKeys } = await loadBossNameMap();
   if (!sortedKeys.length) return raw;
 
   const key = normalizeKey(raw);
@@ -361,111 +248,22 @@ async function mapNormalize(name: string | null | undefined): Promise<string | n
 }
 
 
-// ===== battle mapping cache（boss_name -> series） =====
-let battleSeriesMapCache: Record<string, string> | null = null;
-let lastBattleSeriesMapFetched = 0;
-const BATTLE_SERIES_MAP_TTL = 5 * 60 * 1000;
-
-async function fetchBattleSeriesMapCached(force = false): Promise<Record<string, string>> {
-  const now = Date.now();
-  if (!force && battleSeriesMapCache && now - lastBattleSeriesMapFetched < BATTLE_SERIES_MAP_TTL) {
-    return battleSeriesMapCache;
+// ===== ボス名 → シリーズ =====
+async function loadBattleSeriesMap(): Promise<Record<string, string>> {
+  const map: Record<string, string> = {};
+  for (const r of await getMasterRows("battles")) {
+    if (r.series) map[normalizeKey(r.boss_name)] = r.series;
   }
-
-  if (!BATTLE_MAPPING_CSV_URL) {
-    battleSeriesMapCache = {};
-    lastBattleSeriesMapFetched = now;
-    return battleSeriesMapCache;
-  }
-
-  try {
-    const res = await fetch(BATTLE_MAPPING_CSV_URL, { cache: "no-store" });
-    if (!res.ok) throw new Error(`failed to fetch battle mapping csv: ${res.status}`);
-    const text = await res.text();
-
-    const lines = text.split(/\r?\n/).filter(Boolean);
-    if (lines.length === 0) {
-      battleSeriesMapCache = {};
-      lastBattleSeriesMapFetched = now;
-      return battleSeriesMapCache;
-    }
-
-    const header = lines[0].split(",").map((h) => (h ?? "").trim().toLowerCase());
-    const iBoss = header.indexOf("boss_name");
-    const iSeries = header.indexOf("series");
-
-    const map: Record<string, string> = {};
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(",");
-      const boss = (cols[iBoss] ?? "").trim();
-      const series = (cols[iSeries] ?? "").trim();
-      if (!boss || !series) continue;
-      map[normalizeKey(boss)] = series;
-    }
-
-    battleSeriesMapCache = map;
-    lastBattleSeriesMapFetched = now;
-    return map;
-  } catch (e) {
-    console.error("fetchBattleSeriesMapCached error:", e);
-    battleSeriesMapCache = {};
-    lastBattleSeriesMapFetched = now;
-    return battleSeriesMapCache;
-  }
+  return map;
 }
 
-// ===== series,max cache =====
-let seriesMemberMaxCache: Record<string, number> | null = null;
-let lastSeriesMemberMaxFetched = 0;
-const SERIES_MEMBER_MAX_TTL = 5 * 60 * 1000;
-
-async function fetchSeriesMemberMaxCached(force = false): Promise<Record<string, number>> {
-  const now = Date.now();
-  if (!force && seriesMemberMaxCache && now - lastSeriesMemberMaxFetched < SERIES_MEMBER_MAX_TTL) {
-    return seriesMemberMaxCache;
+// ===== シリーズ → 参戦者数上限（min は 1 固定） =====
+async function loadSeriesMemberMax(): Promise<Record<string, number>> {
+  const map: Record<string, number> = {};
+  for (const r of await getMasterRows("series_max")) {
+    if (r.max !== null) map[r.series] = r.max;
   }
-
-  if (!SERIES_MEMBER_MAX_CSV_URL) {
-    seriesMemberMaxCache = {};
-    lastSeriesMemberMaxFetched = now;
-    return seriesMemberMaxCache;
-  }
-
-  try {
-    const res = await fetch(SERIES_MEMBER_MAX_CSV_URL, { cache: "no-store" });
-    if (!res.ok) throw new Error(`failed to fetch series max csv: ${res.status}`);
-    const text = await res.text();
-
-    const lines = text.split(/\r?\n/).filter(Boolean);
-    if (lines.length === 0) {
-      seriesMemberMaxCache = {};
-      lastSeriesMemberMaxFetched = now;
-      return seriesMemberMaxCache;
-    }
-
-    const header = lines[0].split(",").map((h) => (h ?? "").trim().toLowerCase());
-    const iSeries = header.indexOf("series");
-    const iMax = header.indexOf("max");
-
-    const map: Record<string, number> = {};
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(",");
-      const series = (cols[iSeries] ?? "").trim();
-      const maxRaw = (cols[iMax] ?? "").trim();
-      if (!series || !maxRaw) continue;
-      const n = Number(maxRaw);
-      if (Number.isFinite(n)) map[series] = Math.trunc(n);
-    }
-
-    seriesMemberMaxCache = map;
-    lastSeriesMemberMaxFetched = now;
-    return map;
-  } catch (e) {
-    console.error("fetchSeriesMemberMaxCached error:", e);
-    seriesMemberMaxCache = {};
-    lastSeriesMemberMaxFetched = now;
-    return seriesMemberMaxCache;
-  }
+  return map;
 }
 
 
@@ -750,8 +548,8 @@ async function isSuppressedByMemberRule(
   maxNum: number | null
 ): Promise<boolean> {
   if (curNum === null || maxNum === null) return false;
-  const battleSeriesMap = await fetchBattleSeriesMapCached(false);
-  const seriesMaxMap = await fetchSeriesMemberMaxCached(false);
+  const battleSeriesMap = await loadBattleSeriesMap();
+  const seriesMaxMap = await loadSeriesMemberMax();
   const bossKey = bossName ? normalizeKey(String(bossName)) : "";
   const series = (bossKey && battleSeriesMap[bossKey]) || "";
   const overrideMax = series ? seriesMaxMap[series] : undefined;
@@ -965,8 +763,8 @@ export async function GET(req: NextRequest) {
 // 既存の参戦者数抑制(18/30はcur>=10で抑制など)は基本維持しつつ、
 // スプシ(battle mapping)でシリーズが判定できて series,max が設定されている場合は
 // その max を優先して「人数 1..max」範囲で通す（禁禍=17 など）。
-const battleSeriesMap = await fetchBattleSeriesMapCached(false);
-const seriesMaxMap = await fetchSeriesMemberMaxCached(false);
+const battleSeriesMap = await loadBattleSeriesMap();
+const seriesMaxMap = await loadSeriesMemberMax();
 
 const filtered = (data ?? []).filter((r: any) => {
   const cur = toIntOrNull(r?.member_current);
@@ -1138,8 +936,8 @@ async function handlePost(req: NextRequest): Promise<NextResponse> {
     const maxNum = toIntOrNull(memberMax);
 
     if (curNum !== null && maxNum !== null) {
-      const battleSeriesMap = await fetchBattleSeriesMapCached(false);
-      const seriesMaxMap = await fetchSeriesMemberMaxCached(false);
+      const battleSeriesMap = await loadBattleSeriesMap();
+      const seriesMaxMap = await loadSeriesMemberMax();
 
       const bossKey = bossName ? normalizeKey(String(bossName)) : "";
       const battleKey = battleName ? normalizeKey(String(battleName)) : "";

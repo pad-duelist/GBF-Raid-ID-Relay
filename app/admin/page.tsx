@@ -312,6 +312,10 @@ export default function AdminPage() {
           GBF Raid ID Relay —{" "}
           <a href="/extension-token" className="text-sky-400 hover:underline">
             マイページへ戻る
+          </a>{" "}
+          /{" "}
+          <a href="/admin/masters" className="text-sky-400 hover:underline">
+            マスタ設定 (ボス画像・ブロックリストなど)
           </a>
         </div>
 

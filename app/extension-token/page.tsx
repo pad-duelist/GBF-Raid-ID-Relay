@@ -454,6 +454,12 @@ export default function ExtensionUserIdPage() {
                     アカウント管理
                   </a>
                   <a
+                    href="/admin/masters"
+                    className="rounded border border-yellow-500/60 px-3 py-1 text-xs font-semibold text-yellow-100 hover:bg-yellow-500/20"
+                  >
+                    マスタ設定
+                  </a>
+                  <a
                     href="/owner/raids"
                     className="rounded bg-yellow-500/80 px-3 py-1 text-xs font-semibold text-black hover:bg-yellow-500"
                   >
