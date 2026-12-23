@@ -96,7 +96,7 @@ export default function DownloadButton({ zipPath, version }: Props) {
     if (!canDownload || !preset) return;
     setError(null);
     setBusy(true);
-    const filename = `gbf-raid-id-relay-extension-v${version}.zip`;
+    const filename = `gbf-id-v${version}.zip`;
 
     try {
       const res = await fetch(zipPath, { cache: "no-store" });
