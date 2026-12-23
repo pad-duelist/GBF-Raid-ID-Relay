@@ -120,7 +120,7 @@ BEGIN
 
   RETURN QUERY
   WITH hist AS (
-    SELECT s.sender_user_id AS uid, s.user_name AS uname, SUM(s.post_count)::BIGINT AS cnt
+    SELECT s.sender_user_id::TEXT AS uid, s.user_name::TEXT AS uname, SUM(s.post_count)::BIGINT AS cnt
     FROM raid_stats_poster_daily s
     WHERE (v_group_id IS NULL OR s.group_id = v_group_id)
       AND s.stat_date >= v_from_date AND s.stat_date <= v_to_date
@@ -128,7 +128,7 @@ BEGIN
     GROUP BY s.sender_user_id, s.user_name
   ),
   live AS (
-    SELECT r.sender_user_id AS uid, r.user_name AS uname, COUNT(*)::BIGINT AS cnt
+    SELECT r.sender_user_id::TEXT AS uid, r.user_name::TEXT AS uname, COUNT(*)::BIGINT AS cnt
     FROM raids r
     WHERE (v_group_id IS NULL OR r.group_id = v_group_id)
       AND r.created_at >= p_from_utc AND r.created_at < p_to_utc
@@ -213,14 +213,14 @@ $$;
 --    ※ Supabase の Extensions で pg_cron を有効化してから実行
 -- ------------------------------------------------------------
 
--- 毎月1日 JST 05:30 (UTC 20:30) に全期間を一括集計
+-- 毎日 JST 05:05 (UTC 20:05) に集計（失敗した日を翌日以降に補えるよう直近3日分）
 SELECT cron.schedule(
-  'aggregate-raids-monthly',
-  '30 20 1 * *',
-  $cron$SELECT backfill_all_raid_stats()$cron$
+  'aggregate-raids-daily',
+  '5 20 * * *',
+  $cron$SELECT public.aggregate_raids_daily((now() AT TIME ZONE 'Asia/Tokyo')::date - n) FROM generate_series(1, 3) AS n$cron$
 );
 
--- 毎月1日 JST 05:35 (UTC 20:35) に2ヶ月超のraidsを削除（集計の5分後）
+-- 毎月1日 JST 05:35 (UTC 20:35) に2ヶ月超のraidsを削除
 SELECT cron.schedule(
   'delete-old-raids',
   '35 20 1 * *',
