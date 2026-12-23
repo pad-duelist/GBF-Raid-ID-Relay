@@ -48,6 +48,8 @@ const NOTIFY_VOLUME_KEY = "gbf-raid-notify-volume";
 const AUTO_COPY_ENABLED_KEY = "gbf-raid-auto-copy-enabled";
 const SETTINGS_COLLAPSED_KEY = "gbf-raid-settings-collapsed";
 const COPIED_IDS_KEY = "gbf-copied-raid-ids";
+// 全グループ表示（/owner/raids）でのみ使う「自分の投稿を表示」
+const SHOW_OWN_KEY = "gbf-raid-owner-show-own";
 
 // クリック時の動作：IDコピー（従来） / サポーター石選択画面へ遷移
 type ClickMode = "copy" | "supporter";
@@ -224,6 +226,18 @@ function GroupPageInner({
 
   const [raids, setRaids] = useState<RaidRow[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // 自分の投稿の表示切り替え（全グループ表示のみ。通常のグループページでは常に非表示）
+  const canToggleOwn = !!groupIds && groupIds.length > 0;
+  const [showOwnSetting, setShowOwnSetting] = useState<boolean>(
+    () => typeof window !== "undefined" && window.localStorage.getItem(SHOW_OWN_KEY) === "true"
+  );
+  const showOwn = canToggleOwn && showOwnSetting;
+  const showOwnRef = useRef<boolean>(showOwn);
+  useEffect(() => {
+    showOwnRef.current = showOwn;
+  }, [showOwn]);
+
   const [bossFilter, setBossFilter] = useState<string>("");
   const [seriesFilter, setSeriesFilter] = useState<string>("");
   const [memberMaxFilter, setMemberMaxFilter] = useState<number | null>(null);
@@ -302,6 +316,21 @@ function GroupPageInner({
   const memberMaxFilterRef = useRef<number | null>(null);
 
   const currentUserIdRef = useRef<string | null>(null);
+  const isOwnRaid = useCallback((r: RaidRow): boolean => {
+    const mine = currentUserIdRef.current?.trim();
+    return !!mine && r.sender_user_id === mine;
+  }, []);
+
+  const toggleShowOwn = (next: boolean) => {
+    try {
+      window.localStorage.setItem(SHOW_OWN_KEY, String(next));
+    } catch {}
+    // 一覧を取り直す。入れ替わった行を新着扱いして通知音・自動コピーが動かないよう初期状態に戻す
+    showOwnRef.current = next;
+    autoCopyInitializedRef.current = false;
+    setRaids([]);
+    setShowOwnSetting(next);
+  };
 
   // Supabase client / Realtime channel 管理（複数チャンネル対応）
   const sbRef = useRef<SupabaseClient | null>(null);
@@ -465,7 +494,7 @@ function GroupPageInner({
         });
 
         if (userId && userId.trim().length > 0) {
-          query.set("excludeUserId", userId.trim());
+          query.set(showOwn ? "userId" : "excludeUserId", userId.trim());
         }
 
         const res = await fetch(`/api/raids?${query.toString()}`, { cache: "no-store" });
@@ -480,6 +509,8 @@ function GroupPageInner({
       };
 
       const chunks = await Promise.all(targetGroupIds.map((gid) => fetchOne(gid)));
+      // 取得中に表示設定が切り替わったら、古い設定の結果は捨てる
+      if (showOwnRef.current !== showOwn) return [];
       const merged = chunks.flat();
 
       const uniq = new Map<string, RaidRow>();
@@ -516,7 +547,7 @@ function GroupPageInner({
     } finally {
       setLoading(false);
     }
-  }, [enrichSeries, targetGroupIds]);
+  }, [enrichSeries, targetGroupIds, showOwn]);
 
   useEffect(() => {
     fetchRaidsRef.current = fetchRaids;
@@ -751,8 +782,7 @@ function GroupPageInner({
 
   const upsertIncomingRaid = useCallback(
     (incoming: RaidRow) => {
-      const mine = currentUserIdRef.current?.trim();
-      if (mine && incoming.sender_user_id && incoming.sender_user_id === mine) return;
+      if (!showOwnRef.current && isOwnRaid(incoming)) return;
 
       setRaids((prevAll) => {
         if (prevAll.some((r) => r.id === incoming.id)) return prevAll;
@@ -788,7 +818,7 @@ function GroupPageInner({
         return next.slice(0, 50);
       });
     },
-    [enrichSeries]
+    [enrichSeries, isOwnRaid]
   );
 
   const setupRealtime = useCallback(async () => {
@@ -982,7 +1012,9 @@ function GroupPageInner({
       if (document.visibilityState !== "visible") return;
       if (!document.hasFocus()) return;
 
-      const immediateList = filteredRaidsRef.current.filter((r) => !!r.raid_id);
+      const immediateList = filteredRaidsRef.current.filter(
+        (r) => !!r.raid_id && !isOwnRaid(r)
+      );
       if (immediateList && immediateList.length > 0) {
         const latestNow = pickLatestByCreatedAt(immediateList);
         if (latestNow) {
@@ -1009,7 +1041,7 @@ function GroupPageInner({
             const raidSeries = (r.series ?? "").toString().trim();
             const matchSeries = sf ? raidSeries === sf : true;
             const matchMember = matchesMemberMax(r, mf);
-            return !!r.raid_id && matchBoss && matchSeries && matchMember;
+            return !!r.raid_id && !isOwnRaid(r) && matchBoss && matchSeries && matchMember;
           });
           if (!list || list.length === 0) return;
 
@@ -1040,7 +1072,7 @@ function GroupPageInner({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", onFocus);
     };
-  }, [addToCopied, canAttemptAutoClipboard, getDisplayName, markUserGesture]);
+  }, [addToCopied, canAttemptAutoClipboard, getDisplayName, isOwnRaid, markUserGesture]);
 
   // IDコピーモードでは「ID待ち」行を出さない（コピーできるIDが無いため）。サポーター遷移モードでは表示する
   const visibleRaids = useMemo(
@@ -1063,7 +1095,8 @@ function GroupPageInner({
       return;
     }
 
-    const newIds = visibleRaids.filter((r) => !prev.has(raidKey(r)));
+    // 自分の投稿では鳴らさない
+    const newIds = visibleRaids.filter((r) => !prev.has(raidKey(r)) && !isOwnRaid(r));
     prevAllIdsRef.current = currentIdsSet;
 
     if (newIds.length === 0) return;
@@ -1077,7 +1110,7 @@ function GroupPageInner({
     });
 
     if (hasMatch) playNotifySound();
-  }, [visibleRaids, clickMode, bossFilter, seriesFilter, memberMaxFilter, playNotifySound, getDisplayName]);
+  }, [visibleRaids, clickMode, bossFilter, seriesFilter, memberMaxFilter, playNotifySound, getDisplayName, isOwnRaid]);
 
   const filteredRaids = visibleRaids.filter((raid) => {
     const matchBoss = bossFilter ? getDisplayName(raid) === bossFilter : true;
@@ -1114,7 +1147,8 @@ function GroupPageInner({
     }
 
     const newlyAdded = filteredRaids.filter(
-      (raid) => !seenFilteredRaidIdsRef.current.has(raid.id) && !!raid.raid_id
+      (raid) =>
+        !seenFilteredRaidIdsRef.current.has(raid.id) && !!raid.raid_id && !isOwnRaid(raid)
     );
 
     if (newlyAdded.length > 0) {
@@ -1144,6 +1178,7 @@ function GroupPageInner({
     autoCopyEnabled,
     addToCopied,
     canAttemptAutoClipboard,
+    isOwnRaid,
   ]);
 
   const normalizePercent = (raw: number | null | undefined): number | null => {
@@ -1347,6 +1382,18 @@ function GroupPageInner({
                 />
                 <span>自動コピー</span>
               </label>
+
+              {canToggleOwn && (
+                <label className="inline-flex items-center gap-1 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4"
+                    checked={showOwn}
+                    onChange={(e) => toggleShowOwn(e.target.checked)}
+                  />
+                  <span>自分の投稿を表示</span>
+                </label>
+              )}
 
               <button
                 type="button"
