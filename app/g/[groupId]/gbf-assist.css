@@ -374,7 +374,9 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  max-width: 95px;
+  /* HP値の手前まで使い、入りきらない分だけ省略する */
+  flex: 0 1 auto;
+  min-width: 0;
   height: 11px;
   margin: 2px 0 0;
   padding: 0 2px;
@@ -383,7 +385,9 @@
   color: #f2eee2;
 }
 .gbf-assist .txt-hp-value {
+  flex: none;
   margin: 2px 18px 0 auto;
+  padding-left: 4px;
   font-size: 8px;
   font-family: Consolas, "Courier New", monospace;
   color: #d9d3bf;
