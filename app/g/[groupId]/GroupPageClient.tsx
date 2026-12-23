@@ -1181,12 +1181,6 @@ function GroupPageInner({
     isOwnRaid,
   ]);
 
-  const normalizePercent = (raw: number | null | undefined): number | null => {
-    if (raw == null) return null;
-    if (raw <= 1) return raw * 100;
-    return raw;
-  };
-
   const uniqueBosses = Array.from(
     new Set(
       raids
@@ -1429,13 +1423,12 @@ function GroupPageInner({
           items={filteredRaids.map((raid): AssistCardItem => {
             const supporterMode = clickMode === "supporter";
             const canOpenSupporter = supporterMode && buildSupporterUrl(raid) != null;
-            const percentNorm = normalizePercent(raid.hp_percent);
             return {
               key: raid.id,
               imageUrl: getImageUrl(raid),
               name: getDisplayName(raid),
               raidId: raid.raid_id,
-              hpPercent: percentNorm,
+              hpPercent: raid.hp_percent,
               hpValueText: raid.hp_value != null ? formatNumberWithComma(raid.hp_value) : null,
               memberCurrent: raid.member_current,
               memberMax: raid.member_max,
