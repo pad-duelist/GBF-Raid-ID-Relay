@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
-import { formatTimeAgo } from "@/lib/timeAgo";
 import { formatNumberWithComma } from "@/lib/numberFormat";
 import GbfAssistList, { type AssistCardItem } from "./GbfAssistList";
 import { useBattleNameMap } from "@/lib/useBattleNameMap";
@@ -1521,7 +1520,7 @@ function GroupPageInner({
               hpValueText: raid.hp_value != null ? formatNumberWithComma(raid.hp_value) : null,
               memberCurrent: raid.member_current,
               memberMax: raid.member_max,
-              timeAgo: formatTimeAgo(new Date(raid.created_at)),
+              createdAt: raid.created_at,
               userName: raid.user_name ?? "匿名",
               isCopied: copiedIds.has(raid.id) || copiedIds.has(relayRowId(raid)),
               isAutoCopied: raid.id === lastAutoCopiedRaidId,

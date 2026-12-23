@@ -1,8 +1,8 @@
 export function formatTimeAgo(date: Date): string {
   const diffMs = Date.now() - date.getTime();
-  const sec = Math.floor(diffMs / 1000);
+  // 端末とサーバーの時計のずれで負になることがあるため 0 で止める
+  const sec = Math.max(0, Math.floor(diffMs / 1000));
 
-  if (sec < 10) return "たった今";
   if (sec < 60) return `${sec}秒前`;
 
   const min = Math.floor(sec / 60);

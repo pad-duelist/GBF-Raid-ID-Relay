@@ -2,7 +2,8 @@
 
 // 救援検索画面（#quest/assist）風の一覧表示。見た目だけを担当し、データ取得や
 // クリック時の処理は呼び出し側（GroupPageClient）から渡す。
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { formatTimeAgo } from "@/lib/timeAgo";
 import "./gbf-assist.css";
 
 export type AssistTabMode = "copy" | "supporter";
@@ -16,7 +17,7 @@ export type AssistCardItem = {
   hpValueText: string | null; // 例: "12,345,678"
   memberCurrent: number | null;
   memberMax: number | null;
-  timeAgo: string;
+  createdAt: string;
   userName: string;
   isCopied: boolean;
   isAutoCopied: boolean;
@@ -96,6 +97,16 @@ export default function GbfAssistList({
   );
 }
 
+// 経過時間。一覧全体を再描画せず、この部分だけ毎秒更新する
+function TimeAgo({ createdAt }: { createdAt: string }) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setTick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <>{formatTimeAgo(new Date(createdAt))}</>;
+}
+
 function AssistCard({ item }: { item: AssistCardItem }) {
   const pending = !item.raidId;
   const gaugeWidth =
@@ -158,7 +169,9 @@ function AssistCard({ item }: { item: AssistCardItem }) {
 
         <div className="prt-raid-subinfo">
           <div className={"prt-flees-in" + (few ? " is-few" : "")}>{memberText}</div>
-          <div className="prt-remaining-time">{item.timeAgo}</div>
+          <div className="prt-remaining-time">
+            <TimeAgo createdAt={item.createdAt} />
+          </div>
         </div>
 
         {item.hpPercent != null && (
