@@ -9,6 +9,7 @@ import { formatNumberWithComma } from "@/lib/numberFormat";
 import GbfAssistList, { type AssistCardItem } from "./GbfAssistList";
 import { useBattleNameMap } from "@/lib/useBattleNameMap";
 import useBattleMapping, { normalizeKey } from "@/lib/useBattleMapping";
+import { useSenderNames } from "@/lib/useSenderNames";
 import { connectRelay, type RelayEvent, type RelaySession } from "@/lib/relayClient";
 
 type RaidRow = {
@@ -234,6 +235,7 @@ function GroupPageInner({
   const primaryGroupId = targetGroupIds[0] ?? groupId ?? "";
 
   const [raids, setRaids] = useState<RaidRow[]>([]);
+  const { names: senderNames, learnNames, checkName } = useSenderNames();
   const [loading, setLoading] = useState(true);
   const raidsRef = useRef<RaidRow[]>([]);
   useEffect(() => {
@@ -524,6 +526,7 @@ function GroupPageInner({
 
         const json = await res.json();
         const rawData: RaidRow[] = Array.isArray(json) ? json : (json.raids as RaidRow[]) ?? [];
+        learnNames(rawData);
         return rawData.map((r) => {
           if (!r.raid_id) return enrichSeries(r);
           const relayId = relayRowId(r);
@@ -574,7 +577,7 @@ function GroupPageInner({
     } finally {
       setLoading(false);
     }
-  }, [enrichSeries, targetGroupIds, showOwn]);
+  }, [enrichSeries, targetGroupIds, showOwn, learnNames]);
 
   useEffect(() => {
     fetchRaidsRef.current = fetchRaids;
@@ -887,13 +890,14 @@ function GroupPageInner({
         return;
       }
       if (!showOwnRef.current && isOwnRaid(row)) return;
+      checkName(row.sender_user_id);
       if (event.type === "raid") {
         if (fetchedIdsRef.current.has(row.id)) return; // DBから取得済み
         relayIdsRef.current.add(row.id);
       }
       upsertIncomingRaid(row);
     },
-    [isOwnRaid, removePending, upsertIncomingRaid]
+    [checkName, isOwnRaid, removePending, upsertIncomingRaid]
   );
 
   const setupRealtime = useCallback(async () => {
@@ -1521,7 +1525,7 @@ function GroupPageInner({
               memberCurrent: raid.member_current,
               memberMax: raid.member_max,
               createdAt: raid.created_at,
-              userName: raid.user_name ?? "匿名",
+              userName: senderNames[raid.sender_user_id ?? ""] ?? raid.user_name ?? "匿名",
               isCopied: copiedIds.has(raid.id) || copiedIds.has(relayRowId(raid)),
               isAutoCopied: raid.id === lastAutoCopiedRaidId,
               modeBadge: supporterMode
